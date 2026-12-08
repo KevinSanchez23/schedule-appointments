@@ -4,7 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,23 +28,25 @@ public class AppointmentController {
                               @NotNull Instant startsAt, @NotNull Instant endsAt) {
     }
 
-    private final AppointmentRepository repository;
-    private final KnownUserRepository users;
-    private final KafkaTemplate<String, AppointmentEvent> kafka;
-
-    public AppointmentController(AppointmentRepository repository, KnownUserRepository users,
-                                 KafkaTemplate<String, AppointmentEvent> kafka) {
-        this.repository = repository;
-        this.users = users;
-        this.kafka = kafka;
+    public record RescheduleRequest(@NotNull Instant startsAt, @NotNull Instant endsAt) {
     }
 
+    private final AppointmentRepository repository;
+    private final KnownUserRepository users;
+    private final Outbox outbox;
+
+    public AppointmentController(AppointmentRepository repository, KnownUserRepository users, Outbox outbox) {
+        this.repository = repository;
+        this.users = users;
+        this.outbox = outbox;
+    }
+
+    // Each change and its event are saved in one transaction (outbox): both happen or neither does
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
     public Appointment book(@Valid @RequestBody BookRequest req) {
-        if (!req.endsAt().isAfter(req.startsAt())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endsAt must be after startsAt");
-        }
+        requireValidRange(req.startsAt(), req.endsAt());
         requireUser(req.professionalId(), "PROFESSIONAL");
         KnownUser client = requireUser(req.clientId(), "CLIENT");
         // saveAndFlush so the DB exclusion constraint fires here and becomes a 409
@@ -54,26 +56,29 @@ public class AppointmentController {
     }
 
     @PostMapping("/{id}/cancel")
+    @Transactional
     public Appointment cancel(@PathVariable UUID id) {
-        Appointment appointment = repository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        Appointment appointment = find(id);
+        if (appointment.getStatus() == Appointment.Status.CANCELLED) {
+            return appointment; // already cancelled: no second email
+        }
         appointment.cancel();
-        Appointment saved = repository.save(appointment);
-        publish(AppointmentEvent.CANCELLED, saved, users.findById(saved.getClientId()).orElse(null));
-        return saved;
+        publish(AppointmentEvent.CANCELLED, appointment, users.findById(appointment.getClientId()).orElse(null));
+        return appointment;
     }
 
-    // A user registered a moment ago may not have reached the local copy yet (eventual consistency): the caller can retry
-    private KnownUser requireUser(UUID id, String role) {
-        return users.findById(id)
-                .filter(u -> role.equals(u.getRole()))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Unknown " + role.toLowerCase() + ": " + id));
-    }
-
-    // shortcut: if Kafka is down after the DB commit the event is lost; phase 4 replaces this with a transactional outbox
-    private void publish(String type, Appointment appointment, KnownUser client) {
-        kafka.send(AppointmentEvent.TOPIC, appointment.getId().toString(), AppointmentEvent.of(type, appointment, client));
+    @PostMapping("/{id}/reschedule")
+    @Transactional
+    public Appointment reschedule(@PathVariable UUID id, @Valid @RequestBody RescheduleRequest req) {
+        requireValidRange(req.startsAt(), req.endsAt());
+        Appointment appointment = find(id);
+        if (appointment.getStatus() != Appointment.Status.BOOKED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only booked appointments can be rescheduled");
+        }
+        appointment.reschedule(req.startsAt(), req.endsAt());
+        repository.saveAndFlush(appointment); // overlap check against the professional's other appointments
+        publish(AppointmentEvent.RESCHEDULED, appointment, users.findById(appointment.getClientId()).orElse(null));
+        return appointment;
     }
 
     @GetMapping
@@ -85,5 +90,27 @@ public class AppointmentController {
     @ResponseStatus(HttpStatus.CONFLICT)
     public String slotTaken() {
         return "That time slot is already booked for this professional";
+    }
+
+    private Appointment find(UUID id) {
+        return repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    private static void requireValidRange(Instant startsAt, Instant endsAt) {
+        if (!endsAt.isAfter(startsAt)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endsAt must be after startsAt");
+        }
+    }
+
+    // A user registered a moment ago may not have reached the local copy yet (eventual consistency): the caller can retry
+    private KnownUser requireUser(UUID id, String role) {
+        return users.findById(id)
+                .filter(u -> role.equals(u.getRole()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Unknown " + role.toLowerCase() + ": " + id));
+    }
+
+    private void publish(String type, Appointment appointment, KnownUser client) {
+        outbox.add(AppointmentEvent.TOPIC, appointment.getId().toString(), AppointmentEvent.of(type, appointment, client));
     }
 }

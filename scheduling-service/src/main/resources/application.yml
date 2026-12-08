@@ -13,18 +13,18 @@ spring:
       ddl-auto: validate
     open-in-view: false
   kafka:
+    # Messages are JSON strings: the outbox stores them already serialized, and KafkaConfig converts them on read
     bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
-    producer:
-      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
-      properties:
-        # consumers have their own event class, so don't send this service's class name
-        spring.json.add.type.headers: false
     consumer:
       group-id: scheduling-service
       auto-offset-reset: earliest
-      # ErrorHandlingDeserializer: a malformed message is logged and skipped instead of blocking the partition forever
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      properties:
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
-        spring.json.value.default.type: com.scheduleappointments.scheduling.UserEventListener$UserEvent
-        spring.json.use.type.headers: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

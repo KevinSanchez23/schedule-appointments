@@ -5,26 +5,27 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.verify;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-// Runs against a real Postgres in Docker (Testcontainers JDBC URL).
-// No Kafka here: topic creation and listeners are off, and the KafkaTemplate is a mock.
+// Runs against a real Postgres in Docker (Testcontainers JDBC URL). No Kafka: topic creation, listeners and the
+// outbox relay are off, so events stay in the outbox table where the tests can check them.
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:tc:postgresql:17:///scheduling",
         "spring.kafka.admin.auto-create=false",
-        "spring.kafka.listener.auto-startup=false"
+        "spring.kafka.listener.auto-startup=false",
+        "outbox.relay.enabled=false",
+        "reminders.check-interval=1h" // tests call the job themselves
 })
 class AppointmentOverlapTest {
 
@@ -37,8 +38,11 @@ class AppointmentOverlapTest {
     @Autowired
     UserEventListener userEventListener;
 
-    @MockitoBean
-    KafkaTemplate<String, AppointmentEvent> kafka;
+    @Autowired
+    ReminderJob reminderJob;
+
+    @Autowired
+    OutboxRepository outbox;
 
     @Test
     void overlappingBookingIsRejectedUntilTheFirstIsCancelled() {
@@ -67,7 +71,7 @@ class AppointmentOverlapTest {
     }
 
     @Test
-    void bookingRequiresKnownProfessionalAndClient() {
+    void bookingRequiresKnownProfessionalAndClientAndWritesEventToOutbox() {
         UUID professional = UUID.randomUUID();
         UUID client = UUID.randomUUID();
         Instant t = Instant.parse("2027-03-01T09:00:00Z");
@@ -76,15 +80,65 @@ class AppointmentOverlapTest {
         // nobody registered yet
         assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(request)).getStatusCode());
 
-        userEventListener.on(new UserEventListener.UserEvent("UserRegistered", professional, "Pro", "pro@example.com", "PROFESSIONAL"));
-        userEventListener.on(new UserEventListener.UserEvent("UserRegistered", client, "Ana", "ana@example.com", "CLIENT"));
+        registerUsers(professional, client);
 
         // roles swapped: the client is not a professional
         var swapped = new AppointmentController.BookRequest(client, professional, t, t.plusSeconds(1800));
         assertThrows(ResponseStatusException.class, () -> controller.book(swapped));
 
         Appointment booked = controller.book(request);
-        verify(kafka).send(eq(AppointmentEvent.TOPIC), eq(booked.getId().toString()),
-                argThat(e -> "ana@example.com".equals(e.clientEmail()) && AppointmentEvent.BOOKED.equals(e.type())));
+        List<String> events = eventsFor(booked);
+        assertEquals(1, events.size());
+        assertTrue(events.getFirst().contains("\"type\":\"AppointmentBooked\""));
+        assertTrue(events.getFirst().contains("\"clientEmail\":\"ana@example.com\""));
+    }
+
+    @Test
+    void rescheduleCancelAndRemindersEachProduceOneEvent() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        // within the next 24 hours, so reminders apply
+        Instant base = Instant.now().plus(Duration.ofHours(2)).truncatedTo(ChronoUnit.HOURS);
+
+        Appointment a = controller.book(new AppointmentController.BookRequest(professional, client, base, base.plusSeconds(3600)));
+        Appointment b = controller.book(new AppointmentController.BookRequest(professional, client, base.plusSeconds(7200), base.plusSeconds(10800)));
+
+        // moving b onto a's slot is an overlap
+        assertThrows(DataIntegrityViolationException.class, () -> controller.reschedule(b.getId(),
+                new AppointmentController.RescheduleRequest(base.plusSeconds(1800), base.plusSeconds(5400))));
+        controller.reschedule(b.getId(), new AppointmentController.RescheduleRequest(base.plusSeconds(10800), base.plusSeconds(14400)));
+
+        // cancelling twice sends one cancellation; a cancelled appointment can't be rescheduled
+        controller.cancel(a.getId());
+        controller.cancel(a.getId());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.reschedule(a.getId(),
+                new AppointmentController.RescheduleRequest(base, base.plusSeconds(60)))).getStatusCode());
+
+        // only b is still booked: one reminder, and running the job again doesn't repeat it
+        reminderJob.sendDueReminders();
+        reminderJob.sendDueReminders();
+
+        assertEquals(List.of("AppointmentBooked", "AppointmentCancelled"), typesOf(a));
+        assertEquals(List.of("AppointmentBooked", "AppointmentRescheduled", "AppointmentReminderDue"), typesOf(b));
+    }
+
+    private void registerUsers(UUID professional, UUID client) {
+        userEventListener.on(new UserEventListener.UserEvent(UUID.randomUUID(), "UserRegistered", professional, "Pro", "pro@example.com", "PROFESSIONAL"));
+        userEventListener.on(new UserEventListener.UserEvent(UUID.randomUUID(), "UserRegistered", client, "Ana", "ana@example.com", "CLIENT"));
+    }
+
+    private List<String> eventsFor(Appointment appointment) {
+        return outbox.findAll().stream()
+                .filter(e -> e.getEventKey().equals(appointment.getId().toString()))
+                .sorted((x, y) -> x.getId().compareTo(y.getId()))
+                .map(OutboxEvent::getPayload)
+                .toList();
+    }
+
+    private List<String> typesOf(Appointment appointment) {
+        return eventsFor(appointment).stream()
+                .map(p -> p.replaceAll(".*\"type\":\"([^\"]+)\".*", "$1"))
+                .toList();
     }
 }

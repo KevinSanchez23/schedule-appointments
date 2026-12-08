@@ -9,7 +9,7 @@ import java.util.UUID;
 public class UserEventListener {
 
     /** This service's copy of the event user-service publishes. */
-    public record UserEvent(String type, UUID userId, String name, String email, String role) {
+    public record UserEvent(UUID eventId, String type, UUID userId, String name, String email, String role) {
     }
 
     private final KnownUserRepository users;
@@ -18,7 +18,7 @@ public class UserEventListener {
         this.users = users;
     }
 
-    @KafkaListener(topics = "user-events")
+    @KafkaListener(topics = KafkaConfig.USER_EVENTS)
     public void on(UserEvent event) {
         if ("UserRegistered".equals(event.type())) {
             // save() is an upsert by id, so a redelivered event is harmless

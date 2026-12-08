@@ -1,5 +1,6 @@
 package com.scheduleappointments.scheduling;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -25,6 +26,9 @@ public class Appointment {
     @Enumerated(EnumType.STRING)
     private Status status;
 
+    @JsonIgnore
+    private boolean reminderSent;
+
     protected Appointment() {
     }
 
@@ -39,6 +43,16 @@ public class Appointment {
 
     public void cancel() {
         this.status = Status.CANCELLED;
+    }
+
+    public void reschedule(Instant startsAt, Instant endsAt) {
+        this.startsAt = startsAt;
+        this.endsAt = endsAt;
+        this.reminderSent = false; // the new time deserves its own reminder
+    }
+
+    public void markReminderSent() {
+        this.reminderSent = true;
     }
 
     public UUID getId() { return id; }

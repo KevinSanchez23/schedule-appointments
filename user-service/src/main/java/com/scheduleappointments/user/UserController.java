@@ -7,7 +7,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,20 +32,21 @@ public class UserController {
     }
 
     private final UserRepository repository;
-    private final KafkaTemplate<String, UserEvent> kafka;
+    private final Outbox outbox;
 
-    public UserController(UserRepository repository, KafkaTemplate<String, UserEvent> kafka) {
+    public UserController(UserRepository repository, Outbox outbox) {
         this.repository = repository;
-        this.kafka = kafka;
+        this.outbox = outbox;
     }
 
+    // The user and its event are saved in one transaction (outbox): both happen or neither does
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
     public User register(@Valid @RequestBody RegisterRequest req) {
         String email = req.email().toLowerCase(Locale.ROOT); // so Ana@x.com and ana@x.com are the same user
         User saved = repository.saveAndFlush(new User(req.name().trim(), email, req.role()));
-        // shortcut: if Kafka is down after the DB commit the event is lost; phase 4 replaces this with a transactional outbox
-        kafka.send(UserEvent.TOPIC, saved.getId().toString(), UserEvent.registered(saved));
+        outbox.add(UserEvent.TOPIC, saved.getId().toString(), UserEvent.registered(saved));
         return saved;
     }
 
