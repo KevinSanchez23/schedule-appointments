@@ -13,9 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppointmentEmailListenerTest {
 
-    private static AppointmentEvent event(String type, String clientEmail) {
+    static AppointmentEvent event(String type, String clientEmail) {
         Instant start = Instant.parse("2027-01-10T10:00:00Z");
-        return new AppointmentEvent(type, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+        return new AppointmentEvent(UUID.randomUUID(), type, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 "Ana", clientEmail, start, start.plusSeconds(3600));
     }
 
@@ -30,9 +30,10 @@ class AppointmentEmailListenerTest {
     }
 
     @Test
-    void cancelledEventBuildsCancellationEmail() {
-        assertEquals("Your appointment was cancelled",
-                AppointmentEmailListener.toEmail(event("AppointmentCancelled", "ana@example.com")).getSubject());
+    void eachEventTypeHasItsOwnSubject() {
+        assertEquals("Your appointment was cancelled", subjectOf("AppointmentCancelled"));
+        assertEquals("Your appointment was rescheduled", subjectOf("AppointmentRescheduled"));
+        assertEquals("Reminder: your appointment is coming up", subjectOf("AppointmentReminderDue"));
     }
 
     @Test
@@ -43,5 +44,9 @@ class AppointmentEmailListenerTest {
     @Test
     void eventWithoutClientEmailIsIgnored() {
         assertNull(AppointmentEmailListener.toEmail(event("AppointmentBooked", null)));
+    }
+
+    private static String subjectOf(String type) {
+        return AppointmentEmailListener.toEmail(event(type, "ana@example.com")).getSubject();
     }
 }

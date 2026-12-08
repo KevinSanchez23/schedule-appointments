@@ -30,6 +30,21 @@ services:
       interval: 5s
       retries: 10
 
+  notifications-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: notifications
+      POSTGRES_PASSWORD: notifications
+      POSTGRES_DB: notifications
+    ports:
+      - "5434:5432"
+    volumes:
+      - notifications-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notifications"]
+      interval: 5s
+      retries: 10
+
   kafka:
     image: apache/kafka:4.4.0
     ports:
@@ -104,9 +119,16 @@ services:
       args:
         SERVICE: notification-service
     environment:
+      DB_URL: jdbc:postgresql://notifications-db:5432/notifications
+      DB_USER: notifications
+      DB_PASSWORD: notifications
       KAFKA_SERVERS: kafka:29092
       MAIL_HOST: mailpit
+    ports:
+      - "8083:8083"
     depends_on:
+      notifications-db:
+        condition: service_healthy
       kafka:
         condition: service_healthy
       mailpit:
@@ -115,3 +137,4 @@ services:
 volumes:
   pgdata:
   users-data:
+  notifications-data:
