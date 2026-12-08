@@ -1,4 +1,4 @@
-package com.scheduleappointments.billing;
+package com.scheduleappointments.outbox;
 
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;

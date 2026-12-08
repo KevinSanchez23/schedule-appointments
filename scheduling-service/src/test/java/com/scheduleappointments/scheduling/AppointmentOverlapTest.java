@@ -1,5 +1,7 @@
 package com.scheduleappointments.scheduling;
 
+import com.scheduleappointments.outbox.OutboxEvent;
+import com.scheduleappointments.outbox.OutboxRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

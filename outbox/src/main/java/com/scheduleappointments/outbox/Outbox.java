@@ -1,10 +1,9 @@
-package com.scheduleappointments.scheduling;
+package com.scheduleappointments.outbox;
 
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
@@ -13,7 +12,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** Saves an event to be published. Must run inside the transaction of the change it describes. */
-@Component
 public class Outbox {
 
     private final OutboxRepository repository;

@@ -1,4 +1,4 @@
-package com.scheduleappointments.user;
+package com.scheduleappointments.outbox;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 

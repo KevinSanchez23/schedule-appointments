@@ -1,5 +1,6 @@
 package com.scheduleappointments.scheduling;
 
+import com.scheduleappointments.outbox.Outbox;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.dao.DataIntegrityViolationException;

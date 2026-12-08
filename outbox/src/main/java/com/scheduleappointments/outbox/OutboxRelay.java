@@ -1,4 +1,4 @@
-package com.scheduleappointments.billing;
+package com.scheduleappointments.outbox;
 
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
@@ -9,7 +9,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Map;
@@ -20,7 +19,6 @@ import java.util.concurrent.TimeUnit;
  * but before marking an event as published, it is sent again, so consumers must be idempotent.
  */
 // shortcut: assumes a single instance of the service; with several, add row locking (FOR UPDATE SKIP LOCKED)
-@Component
 @ConditionalOnProperty(name = "outbox.relay.enabled", matchIfMissing = true)
 public class OutboxRelay {
 

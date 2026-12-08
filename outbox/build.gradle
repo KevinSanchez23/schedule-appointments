@@ -1,0 +1,32 @@
+// Shared library (not a runnable service): the transactional outbox used by user, scheduling and billing
+plugins {
+    id 'java-library'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.scheduleappointments'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencyManagement {
+    imports {
+        // same Spring Boot version as the services
+        mavenBom 'org.springframework.boot:spring-boot-dependencies:4.2.0'
+    }
+}
+
+dependencies {
+    // api: services using the outbox also need JPA and Kafka
+    api 'org.springframework.boot:spring-boot-starter-data-jpa'
+    api 'org.springframework.boot:spring-boot-starter-kafka'
+    implementation 'org.springframework.boot:spring-boot-starter-jackson'
+    implementation 'io.micrometer:micrometer-tracing'
+}

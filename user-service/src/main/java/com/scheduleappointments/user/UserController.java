@@ -1,5 +1,6 @@
 package com.scheduleappointments.user;
 
+import com.scheduleappointments.outbox.Outbox;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;

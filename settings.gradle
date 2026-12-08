@@ -1,5 +1,6 @@
 rootProject.name = 'schedule-appointments'
 
+include 'outbox' // shared library, not a service
 include 'scheduling-service'
 include 'notification-service'
 include 'user-service'

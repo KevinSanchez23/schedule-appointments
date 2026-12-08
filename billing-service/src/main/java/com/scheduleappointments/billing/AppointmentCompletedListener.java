@@ -1,5 +1,6 @@
 package com.scheduleappointments.billing;
 
+import com.scheduleappointments.outbox.Outbox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;

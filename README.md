@@ -79,7 +79,9 @@ If two bookings for the same professional overlap, the second insert fails and t
 
 Saving to the database and sending to Kafka are two different systems, so "save, then send" can save the change and lose the event if Kafka is down at that moment.
 
-`user-service` and `scheduling-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
+`user-service`, `scheduling-service` and `billing-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
+
+The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox` and `OutboxRelay` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
 
 ```
 POST /appointments ──▶ [ appointment + outbox_event ]  (one transaction)
@@ -324,14 +326,15 @@ schedule-appointments/
 ├── Dockerfile                 # shared by all services (SERVICE build arg)
 ├── settings.gradle            # lists every service
 ├── gradlew / gradle/          # Gradle wrapper
+├── outbox/                    # shared library: transactional outbox (auto-configured)
 ├── api-gateway/               # routes only, configured in application.yml
 ├── user-service/
 │   └── src/main/
-│       ├── java/.../user/                 # REST API + outbox
+│       ├── java/.../user/                 # REST API
 │       └── resources/db/migration/        # Flyway migrations
 ├── scheduling-service/
 │   └── src/
-│       ├── main/java/.../scheduling/      # REST API, outbox, reminder and completion jobs, user copy, Kafka config
+│       ├── main/java/.../scheduling/      # REST API, reminder and completion jobs, user copy, Kafka config
 │       ├── main/resources/db/migration/
 │       └── test/java/...                  # Testcontainers tests
 ├── notification-service/
@@ -341,7 +344,7 @@ schedule-appointments/
 │       └── test/java/...
 └── billing-service/
     └── src/
-        ├── main/java/.../billing/         # invoices, simulated payment gateway, outbox, Kafka config
+        ├── main/java/.../billing/         # invoices, simulated payment gateway, Kafka config
         ├── main/resources/db/migration/
         └── test/java/...
 ```
