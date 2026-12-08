@@ -28,7 +28,7 @@ HTTP ──▶ scheduling-service ── appointment-events ─▶ Kafka ──�
 | Service | Responsibility | Database | Status |
 |---|---|---|---|
 | `scheduling-service` | Book, cancel, reschedule and list appointments | `scheduling` | ✅ Phase 1 |
-| `notification-service` | Consumes appointment events and sends emails (confirmations, reminders) | `notifications` | Phase 2 |
+| `notification-service` | Consumes appointment events and sends emails (confirmations, reminders) | `notifications` (from phase 4, for idempotency) | ✅ Phase 2 |
 | `user-service` | Registers clients and professionals | `users` | Phase 3 |
 | `billing-service` | Charges for completed appointments | `billing` | Phase 5 |
 
@@ -63,11 +63,11 @@ If two bookings for the same professional overlap, the second insert fails and t
 - [x] Integration test with Testcontainers
 - [x] Docker Compose with PostgreSQL
 
-### Phase 2 — Events and notifications
-- [ ] Kafka (KRaft) in Docker Compose
-- [ ] `scheduling-service` publishes `AppointmentBooked` / `AppointmentCancelled`
-- [ ] `notification-service` consumes them and sends emails
-- [ ] Mailpit (fake SMTP server with a web UI) to inspect sent emails
+### ✅ Phase 2 — Events and notifications
+- [x] Kafka (KRaft) in Docker Compose
+- [x] `scheduling-service` publishes `AppointmentBooked` / `AppointmentCancelled`
+- [x] `notification-service` consumes them and sends emails
+- [x] Mailpit (fake SMTP server with a web UI) to inspect sent emails
 
 ### Phase 3 — Users
 - [ ] `user-service` to register clients and professionals
@@ -99,7 +99,11 @@ If two bookings for the same professional overlap, the second insert fails and t
 docker compose up -d --build
 ```
 
-`scheduling-service` is available at http://localhost:8081.
+| What | URL |
+|---|---|
+| `scheduling-service` API | http://localhost:8081 |
+| Mailpit (sent emails) | http://localhost:8025 |
+| Kafka (from your PC) | `localhost:9092` |
 
 ### Run tests
 
@@ -155,13 +159,16 @@ curl -X POST http://localhost:8081/appointments \
 ```
 schedule-appointments/
 ├── docker-compose.yml
+├── Dockerfile                 # shared by all services (SERVICE build arg)
 ├── settings.gradle            # lists every service
 ├── gradlew / gradle/          # Gradle wrapper
-└── scheduling-service/
-    ├── Dockerfile
+├── scheduling-service/
+│   ├── build.gradle
+│   └── src/
+│       ├── main/java/com/scheduleappointments/scheduling/
+│       ├── main/resources/db/migration/   # Flyway migrations
+│       └── test/java/...                  # Testcontainers tests
+└── notification-service/
     ├── build.gradle
-    └── src/
-        ├── main/java/com/scheduleappointments/scheduling/
-        ├── main/resources/db/migration/   # Flyway migrations
-        └── test/java/...                  # Testcontainers tests
+    └── src/main/java/com/scheduleappointments/notification/
 ```

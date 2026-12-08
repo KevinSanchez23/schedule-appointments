@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,9 +29,11 @@ public class AppointmentController {
     }
 
     private final AppointmentRepository repository;
+    private final KafkaTemplate<String, AppointmentEvent> kafka;
 
-    public AppointmentController(AppointmentRepository repository) {
+    public AppointmentController(AppointmentRepository repository, KafkaTemplate<String, AppointmentEvent> kafka) {
         this.repository = repository;
+        this.kafka = kafka;
     }
 
     @PostMapping
@@ -40,7 +43,9 @@ public class AppointmentController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endsAt must be after startsAt");
         }
         // saveAndFlush so the DB exclusion constraint fires here and becomes a 409
-        return repository.saveAndFlush(new Appointment(req.professionalId(), req.clientId(), req.startsAt(), req.endsAt()));
+        Appointment saved = repository.saveAndFlush(new Appointment(req.professionalId(), req.clientId(), req.startsAt(), req.endsAt()));
+        publish(AppointmentEvent.BOOKED, saved);
+        return saved;
     }
 
     @PostMapping("/{id}/cancel")
@@ -48,7 +53,14 @@ public class AppointmentController {
         Appointment appointment = repository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         appointment.cancel();
-        return repository.save(appointment);
+        Appointment saved = repository.save(appointment);
+        publish(AppointmentEvent.CANCELLED, saved);
+        return saved;
+    }
+
+    // shortcut: if Kafka is down after the DB commit the event is lost; phase 4 replaces this with a transactional outbox
+    private void publish(String type, Appointment appointment) {
+        kafka.send(AppointmentEvent.TOPIC, appointment.getId().toString(), AppointmentEvent.of(type, appointment));
     }
 
     @GetMapping

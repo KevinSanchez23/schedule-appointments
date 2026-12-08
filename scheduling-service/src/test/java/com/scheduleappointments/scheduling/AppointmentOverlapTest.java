@@ -12,7 +12,11 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 // Runs against a real Postgres in Docker (Testcontainers JDBC URL)
-@SpringBootTest(properties = "spring.datasource.url=jdbc:tc:postgresql:17:///scheduling")
+// This test only touches the DB: skip creating Kafka topics so startup doesn't wait for a broker
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:tc:postgresql:17:///scheduling",
+        "spring.kafka.admin.auto-create=false"
+})
 class AppointmentOverlapTest {
 
     @Autowired

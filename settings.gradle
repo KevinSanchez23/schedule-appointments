@@ -1,3 +1,4 @@
 rootProject.name = 'schedule-appointments'
 
 include 'scheduling-service'
+include 'notification-service'
