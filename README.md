@@ -10,42 +10,52 @@ Clients book appointments with professionals. The core problem the system solves
 - **Gradle** (multi-project build, wrapper included)
 - **PostgreSQL** — one database per service, migrations with **Flyway**
 - **Apache Kafka** (KRaft mode, no Zookeeper) for events between services
+- **Spring Cloud Gateway** as the single entry point
+- **Spring Boot Actuator** + **Micrometer** for health checks and Prometheus metrics
 - **Docker / Docker Compose** to run everything locally
 - **Testcontainers** for integration tests against real infrastructure
 
 ## Architecture
 
 ```
-HTTP ──▶ user-service ─────── user-events ──────────┐
-                                                    ▼
-HTTP ──▶ scheduling-service ── appointment-events ─▶ Kafka ──▶ notification-service ──▶ Email
-               │                                      │
-               ▼                                      └──────▶ scheduling-service
-          PostgreSQL                                           (local copy of users)
-   (no overlapping slots)
+                         ┌──▶ user-service ──────── user-events ──────────┐
+Client ──▶ api-gateway ──┤        │                                       ▼
+            (:8080)      │     users-db                                 Kafka ──▶ scheduling-service
+                         │                                                │       (local copy of users)
+                         └──▶ scheduling-service ── appointment-events ──▶┤
+                                  │                                       └──▶ notification-service ──▶ Email
+                              postgres                                              │
+                      (no overlapping slots)                                 notifications-db
 ```
 
-| Service | Responsibility | Database | Status |
+| Service | Port | Responsibility | Database |
 |---|---|---|---|
-| `scheduling-service` | Book, cancel, reschedule and list appointments. Keeps a local copy of users (`known_user`) | `scheduling` (container `postgres`) | ✅ Phase 1 |
-| `notification-service` | Consumes appointment events and sends emails (confirmations, reminders) | `notifications` (from phase 4, for idempotency) | ✅ Phase 2 |
-| `user-service` | Registers clients and professionals | `users` (container `users-db`) | ✅ Phase 3 |
-| `billing-service` | Charges for completed appointments | `billing` | Phase 5 |
+| `api-gateway` | 8080 | Single entry point: routes `/users/**` and `/appointments/**` | — |
+| `user-service` | 8082 | Registers clients and professionals | `users` (container `users-db`) |
+| `scheduling-service` | 8081 | Books, cancels, reschedules and lists appointments; sends reminders. Keeps a local copy of users (`known_user`) | `scheduling` (container `postgres`) |
+| `notification-service` | 8083 | Consumes appointment events and sends emails | `notifications` (container `notifications-db`) |
+| `billing-service` | — | Charges for completed appointments | Phase 5 |
 
 ### Kafka topics
 
-| Topic | Events | Key |
-|---|---|---|
-| `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled` | `appointmentId` (keeps events of one appointment in order) |
-| `user-events` | `UserRegistered` | `userId` |
+| Topic | Events | Key | Created by |
+|---|---|---|---|
+| `user-events` | `UserRegistered` | `userId` | `user-service` |
+| `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled`, `AppointmentReminderDue` | `appointmentId` (keeps events of one appointment in order) | `scheduling-service` |
+| `user-events-dlt` | Messages `scheduling-service` could not process | same as source | `scheduling-service` |
+| `appointment-events-dlt` | Messages `notification-service` could not process | same as source | `notification-service` |
 
-Each topic is created by the service that owns it (3 partitions). Automatic topic creation is disabled in Kafka: otherwise a consumer that starts first would create the topic with a single partition and miss events.
+All topics have 3 partitions. Automatic topic creation is disabled in Kafka: otherwise a consumer that starts first would create the topic with a single partition and miss events.
 
-Services do not call each other over HTTP:
+Every event is JSON and carries an `eventId`, so consumers can recognise an event they already processed.
+
+### Services talk through events, not HTTP
 
 - `scheduling-service` keeps its own local copy of users built from `UserRegistered` events, and rejects bookings whose professional or client it doesn't know.
 - Appointment events carry the client's name and email, so `notification-service` can send the email without looking the user up.
 - This is **eventually consistent**: a user registered a moment ago may take a fraction of a second to reach `scheduling-service`. Booking in that window returns `400` and can be retried.
+
+## Key design decisions
 
 ### Preventing double booking
 
@@ -58,7 +68,31 @@ EXCLUDE USING gist (
 ) WHERE (status = 'BOOKED')
 ```
 
-If two bookings for the same professional overlap, the second insert fails and the API returns `409 Conflict`. Back-to-back slots (10:00–11:00 and 11:00–12:00) are allowed, and cancelled appointments free their slot.
+If two bookings for the same professional overlap, the second insert fails and the API returns `409 Conflict`. Back-to-back slots (10:00–11:00 and 11:00–12:00) are allowed, and cancelled appointments free their slot. Rescheduling goes through the same check.
+
+### Transactional outbox: events are never lost
+
+Saving to the database and sending to Kafka are two different systems, so "save, then send" can save the change and lose the event if Kafka is down at that moment.
+
+`user-service` and `scheduling-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
+
+```
+POST /appointments ──▶ [ appointment + outbox_event ]  (one transaction)
+                                    │
+               OutboxRelay ─────────┘──▶ Kafka   (retries until it succeeds)
+```
+
+### Idempotent consumers
+
+The outbox and Kafka deliver **at least once**, so the same event can arrive twice. `notification-service` records each `eventId` in a `processed_event` table in the same transaction as sending the email: a repeated event is skipped, and an email that fails is not marked as processed, so it is retried. `scheduling-service`'s user copy is naturally idempotent (saving the same user twice is an update).
+
+### Retries and dead letter topics
+
+A message that fails is retried 3 times, 1 second apart. If it still fails, it is moved to `<topic>-dlt` so it doesn't block the messages behind it in the same partition. Messages that are not valid JSON go straight to the DLT, since retrying won't fix them.
+
+### Reminders
+
+A job in `scheduling-service` runs every minute and emits `AppointmentReminderDue` once for each booked appointment starting within the next 24 hours. Rescheduling resets the reminder, so the new time gets its own.
 
 ## Roadmap
 
@@ -82,13 +116,14 @@ If two bookings for the same professional overlap, the second insert fails and t
 - [x] Emails go to the client's real address
 
 ### Phase 4 — Reliability and production readiness
-- [ ] Reminders 24 hours before each appointment
-- [ ] Reschedule endpoint + `AppointmentRescheduled` event
-- [ ] **Transactional Outbox** so events are never lost if Kafka is down
-- [ ] Idempotent consumers (no duplicate emails on redelivery)
-- [ ] Dead letter topic for messages that keep failing
-- [ ] API Gateway (Spring Cloud Gateway) as a single entry point
-- [ ] Observability: health checks, metrics and tracing
+- [x] Reminders 24 hours before each appointment
+- [x] Reschedule endpoint + `AppointmentRescheduled` event
+- [x] **Transactional Outbox** so events are never lost if Kafka is down
+- [x] Idempotent consumers (no duplicate emails on redelivery)
+- [x] Dead letter topic for messages that keep failing
+- [x] API Gateway (Spring Cloud Gateway) as a single entry point
+- [x] Observability: health checks and Prometheus metrics
+- [ ] Observability: distributed tracing across services and Kafka
 
 ### Phase 5 — Billing
 - [ ] `billing-service` charges for completed appointments (simulated payments)
@@ -107,10 +142,13 @@ docker compose up -d --build
 
 | What | URL |
 |---|---|
-| `scheduling-service` API | http://localhost:8081 |
-| `user-service` API | http://localhost:8082 |
+| **API (gateway)** | http://localhost:8080 |
 | Mailpit (sent emails) | http://localhost:8025 |
+| Health of each service | http://localhost:{8080,8081,8082,8083}/actuator/health |
+| Prometheus metrics | http://localhost:{port}/actuator/prometheus |
 | Kafka (from your PC) | `localhost:9092` |
+
+Services are also reachable directly on 8081–8083 for debugging; clients should use the gateway.
 
 ### Run tests
 
@@ -133,9 +171,13 @@ docker compose down        # keep data
 docker compose down -v     # also delete the database volumes
 ```
 
+Kafka has no volume, so `docker compose down` deletes its events. The databases (including each service's copy of users and the outbox) are kept.
+
 ## API
 
-### user-service
+All requests go through the gateway at `http://localhost:8080`.
+
+### Users
 
 | Method | Path | Description |
 |---|---|---|
@@ -143,38 +185,61 @@ docker compose down -v     # also delete the database volumes
 | `GET` | `/users/{id}` | Get a user |
 
 ```bash
-curl -X POST http://localhost:8082/users   -H "Content-Type: application/json"   -d '{"name": "Ana", "email": "ana@example.com", "role": "CLIENT"}'
+curl -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Ana", "email": "ana@example.com", "role": "CLIENT"}'
 ```
 
-`role` is `CLIENT` or `PROFESSIONAL`. Emails are stored in lowercase and must be unique (`409 Conflict` otherwise).
+`role` is `CLIENT` or `PROFESSIONAL`. Emails are stored in lowercase and must be unique.
 
-### scheduling-service
+| Response | When |
+|---|---|
+| `201 Created` | User registered |
+| `400 Bad Request` | Missing or invalid name, email or role |
+| `404 Not Found` | `GET` of a user that does not exist |
+| `409 Conflict` | A user with that email already exists |
+
+### Appointments
 
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/appointments` | Book an appointment |
-| `POST` | `/appointments/{id}/cancel` | Cancel an appointment |
+| `POST` | `/appointments/{id}/reschedule` | Move an appointment to a new time |
+| `POST` | `/appointments/{id}/cancel` | Cancel an appointment (cancelling twice is a no-op) |
 | `GET` | `/appointments?professionalId={id}` | List a professional's appointments |
 
-Example:
-
 ```bash
-curl -X POST http://localhost:8081/appointments \
+curl -X POST http://localhost:8080/appointments \
   -H "Content-Type: application/json" \
   -d '{
-        "professionalId": "<id of a PROFESSIONAL from user-service>",
-        "clientId": "<id of a CLIENT from user-service>",
+        "professionalId": "<id of a PROFESSIONAL>",
+        "clientId": "<id of a CLIENT>",
         "startsAt": "2027-01-10T10:00:00Z",
         "endsAt": "2027-01-10T11:00:00Z"
       }'
+
+curl -X POST http://localhost:8080/appointments/<id>/reschedule \
+  -H "Content-Type: application/json" \
+  -d '{"startsAt": "2027-01-10T12:00:00Z", "endsAt": "2027-01-10T13:00:00Z"}'
 ```
 
 | Response | When |
 |---|---|
-| `201 Created` | Appointment booked |
+| `200 OK` / `201 Created` | Done |
 | `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, or unknown professional/client |
-| `404 Not Found` | Cancelling an appointment that does not exist |
-| `409 Conflict` | The professional already has an appointment in that time slot |
+| `404 Not Found` | The appointment does not exist |
+| `409 Conflict` | The professional already has an appointment in that time slot, or rescheduling a cancelled appointment |
+
+### Emails
+
+Every change sends an email to the client (visible in Mailpit):
+
+| Event | Subject |
+|---|---|
+| `AppointmentBooked` | Your appointment is confirmed |
+| `AppointmentRescheduled` | Your appointment was rescheduled |
+| `AppointmentCancelled` | Your appointment was cancelled |
+| `AppointmentReminderDue` | Reminder: your appointment is coming up |
 
 ## Project structure
 
@@ -184,18 +249,19 @@ schedule-appointments/
 ├── Dockerfile                 # shared by all services (SERVICE build arg)
 ├── settings.gradle            # lists every service
 ├── gradlew / gradle/          # Gradle wrapper
+├── api-gateway/               # routes only, configured in application.yml
+├── user-service/
+│   └── src/main/
+│       ├── java/.../user/                 # REST API + outbox
+│       └── resources/db/migration/        # Flyway migrations
 ├── scheduling-service/
-│   ├── build.gradle
 │   └── src/
-│       ├── main/java/com/scheduleappointments/scheduling/
-│       ├── main/resources/db/migration/   # Flyway migrations
+│       ├── main/java/.../scheduling/      # REST API, outbox, reminders, user copy, Kafka config
+│       ├── main/resources/db/migration/
 │       └── test/java/...                  # Testcontainers tests
-├── notification-service/
-│   ├── build.gradle
-│   └── src/main/java/com/scheduleappointments/notification/
-└── user-service/
-    ├── build.gradle
+└── notification-service/
     └── src/
-        ├── main/java/com/scheduleappointments/user/
-        └── main/resources/db/migration/
+        ├── main/java/.../notification/    # email listener, idempotency, Kafka config
+        ├── main/resources/db/migration/
+        └── test/java/...
 ```
