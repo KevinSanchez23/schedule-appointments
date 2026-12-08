@@ -1,0 +1,30 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webmvc:
+          # Single entry point: clients only talk to :8080, the gateway forwards by path
+          routes:
+            - id: users
+              uri: ${USER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/users/**
+            - id: appointments
+              uri: ${SCHEDULING_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/appointments/**
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

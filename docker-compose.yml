@@ -134,6 +134,22 @@ services:
       mailpit:
         condition: service_started
 
+  api-gateway:
+    build:
+      context: .
+      args:
+        SERVICE: api-gateway
+    environment:
+      USER_SERVICE_URL: http://user-service:8082
+      SCHEDULING_SERVICE_URL: http://scheduling-service:8081
+    ports:
+      - "8080:8080"
+    depends_on:
+      user-service:
+        condition: service_started
+      scheduling-service:
+        condition: service_started
+
 volumes:
   pgdata:
   users-data:
