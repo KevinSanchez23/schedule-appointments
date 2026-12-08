@@ -18,6 +18,10 @@ spring:
               uri: ${SCHEDULING_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/appointments/**
+            - id: invoices
+              uri: ${BILLING_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/invoices/**
 
 management:
   tracing:

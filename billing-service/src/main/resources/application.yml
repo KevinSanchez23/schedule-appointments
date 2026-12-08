@@ -1,0 +1,55 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: billing-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5435/billing}
+    username: ${DB_USER:billing}
+    password: ${DB_PASSWORD:billing}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  kafka:
+    # Messages are JSON strings: the outbox stores them serialized, and KafkaConfig converts them on read
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    # observation-enabled: the trace id travels in a Kafka header from producer to consumer
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+    consumer:
+      group-id: billing-service
+      auto-offset-reset: earliest
+
+billing:
+  price-per-hour-cents: ${BILLING_PRICE_PER_HOUR_CENTS:5000} # 50.00 per hour
+  currency: USD
+
+management:
+  observations:
+    enable:
+      # The outbox relay polls every 500ms: tracing each poll would flood Jaeger with empty traces
+      tasks.scheduled.execution: false
+  tracing:
+    sampling:
+      probability: 1.0 # trace every request (fine for development)
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_URL:http://localhost:4318/v1/traces}
+  otlp:
+    metrics:
+      export:
+        enabled: false # metrics stay on /actuator/prometheus; Jaeger only takes traces
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

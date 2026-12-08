@@ -14,7 +14,7 @@ import java.util.UUID;
 @Table(name = "appointment")
 public class Appointment {
 
-    public enum Status { BOOKED, CANCELLED }
+    public enum Status { BOOKED, CANCELLED, COMPLETED }
 
     @Id
     private UUID id;
@@ -49,6 +49,10 @@ public class Appointment {
         this.startsAt = startsAt;
         this.endsAt = endsAt;
         this.reminderSent = false; // the new time deserves its own reminder
+    }
+
+    public void complete() {
+        this.status = Status.COMPLETED;
     }
 
     public void markReminderSent() {

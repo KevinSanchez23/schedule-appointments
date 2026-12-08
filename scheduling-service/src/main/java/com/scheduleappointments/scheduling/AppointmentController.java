@@ -62,6 +62,9 @@ public class AppointmentController {
         if (appointment.getStatus() == Appointment.Status.CANCELLED) {
             return appointment; // already cancelled: no second email
         }
+        if (appointment.getStatus() == Appointment.Status.COMPLETED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A completed appointment can't be cancelled");
+        }
         appointment.cancel();
         publish(AppointmentEvent.CANCELLED, appointment, users.findById(appointment.getClientId()).orElse(null));
         return appointment;
@@ -99,6 +102,10 @@ public class AppointmentController {
     private static void requireValidRange(Instant startsAt, Instant endsAt) {
         if (!endsAt.isAfter(startsAt)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endsAt must be after startsAt");
+        }
+        // otherwise CompletionJob would complete (and bill) it right away
+        if (!startsAt.isAfter(Instant.now())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "startsAt must be in the future");
         }
     }
 

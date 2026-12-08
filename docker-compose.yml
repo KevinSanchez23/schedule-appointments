@@ -45,6 +45,21 @@ services:
       interval: 5s
       retries: 10
 
+  billing-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_PASSWORD: billing
+      POSTGRES_DB: billing
+    ports:
+      - "5435:5432"
+    volumes:
+      - billing-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing"]
+      interval: 5s
+      retries: 10
+
   kafka:
     image: apache/kafka:4.4.0
     ports:
@@ -143,6 +158,25 @@ services:
       mailpit:
         condition: service_started
 
+  billing-service:
+    build:
+      context: .
+      args:
+        SERVICE: billing-service
+    environment:
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
+      DB_URL: jdbc:postgresql://billing-db:5432/billing
+      DB_USER: billing
+      DB_PASSWORD: billing
+      KAFKA_SERVERS: kafka:29092
+    ports:
+      - "8084:8084"
+    depends_on:
+      billing-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
   api-gateway:
     build:
       context: .
@@ -152,6 +186,7 @@ services:
       OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       USER_SERVICE_URL: http://user-service:8082
       SCHEDULING_SERVICE_URL: http://scheduling-service:8081
+      BILLING_SERVICE_URL: http://billing-service:8084
     ports:
       - "8080:8080"
     depends_on:
@@ -159,8 +194,11 @@ services:
         condition: service_started
       scheduling-service:
         condition: service_started
+      billing-service:
+        condition: service_started
 
 volumes:
   pgdata:
   users-data:
   notifications-data:
+  billing-data:

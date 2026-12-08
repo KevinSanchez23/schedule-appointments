@@ -25,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.kafka.admin.auto-create=false",
         "spring.kafka.listener.auto-startup=false",
         "outbox.relay.enabled=false",
-        "reminders.check-interval=1h" // tests call the job themselves
+        "reminders.check-interval=1h", // tests call the jobs themselves
+        "completion.check-interval=1h"
 })
 class AppointmentOverlapTest {
 
@@ -40,6 +41,9 @@ class AppointmentOverlapTest {
 
     @Autowired
     ReminderJob reminderJob;
+
+    @Autowired
+    CompletionJob completionJob;
 
     @Autowired
     OutboxRepository outbox;
@@ -121,6 +125,28 @@ class AppointmentOverlapTest {
 
         assertEquals(List.of("AppointmentBooked", "AppointmentCancelled"), typesOf(a));
         assertEquals(List.of("AppointmentBooked", "AppointmentRescheduled", "AppointmentReminderDue"), typesOf(b));
+    }
+
+    @Test
+    void finishedAppointmentsAreCompletedOnceAndCanNoLongerBeCancelled() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        Instant past = Instant.now().minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MINUTES);
+
+        // the API refuses times in the past, so create the finished appointment directly
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(
+                new AppointmentController.BookRequest(professional, client, past, past.plusSeconds(3600)))).getStatusCode());
+        Appointment finished = repository.saveAndFlush(new Appointment(professional, client, past, past.plusSeconds(3600)));
+
+        completionJob.completeFinishedAppointments();
+        completionJob.completeFinishedAppointments();
+
+        assertEquals(Appointment.Status.COMPLETED, repository.findById(finished.getId()).orElseThrow().getStatus());
+        assertEquals(List.of("AppointmentCompleted"), typesOf(finished));
+        assertTrue(eventsFor(finished).getFirst().contains("\"clientEmail\":\"ana@example.com\""));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> controller.cancel(finished.getId())).getStatusCode());
     }
 
     private void registerUsers(UUID professional, UUID client) {

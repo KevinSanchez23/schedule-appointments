@@ -19,32 +19,36 @@ Clients book appointments with professionals. The core problem the system solves
 ## Architecture
 
 ```
-                         ┌──▶ user-service ──────── user-events ──────────┐
-Client ──▶ api-gateway ──┤        │                                       ▼
-            (:8080)      │     users-db                                 Kafka ──▶ scheduling-service
-                         │                                                │       (local copy of users)
-                         └──▶ scheduling-service ── appointment-events ──▶┤
-                                  │                                       └──▶ notification-service ──▶ Email
-                              postgres                                              │
-                      (no overlapping slots)                                 notifications-db
+                         ┌──▶ user-service ─────────── user-events ───────────▶ scheduling-service
+                         │      (users-db)                                       (local copy of users)
+Client ──▶ api-gateway ──┼──▶ scheduling-service ──── appointment-events ──┬──▶ notification-service ──▶ Email
+            (:8080)      │      (postgres)                                 │      (notifications-db)  ▲
+                         │                                                 │                          │
+                         └──▶ billing-service ◀────────────────────────────┘                          │
+                                (billing-db) ───────── billing-events ────────────────────────────────┘
 ```
+
+All arrows between services are Kafka topics; the gateway is the only HTTP hop.
 
 | Service | Port | Responsibility | Database |
 |---|---|---|---|
 | `api-gateway` | 8080 | Single entry point: routes `/users/**` and `/appointments/**` | — |
 | `user-service` | 8082 | Registers clients and professionals | `users` (container `users-db`) |
 | `scheduling-service` | 8081 | Books, cancels, reschedules and lists appointments; sends reminders. Keeps a local copy of users (`known_user`) | `scheduling` (container `postgres`) |
-| `notification-service` | 8083 | Consumes appointment events and sends emails | `notifications` (container `notifications-db`) |
-| `billing-service` | — | Charges for completed appointments | Phase 5 |
+| `notification-service` | 8083 | Consumes appointment and payment events and sends emails | `notifications` (container `notifications-db`) |
+| `billing-service` | 8084 | Charges completed appointments (simulated payments) and keeps invoices | `billing` (container `billing-db`) |
 
 ### Kafka topics
 
 | Topic | Events | Key | Created by |
 |---|---|---|---|
 | `user-events` | `UserRegistered` | `userId` | `user-service` |
-| `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled`, `AppointmentReminderDue` | `appointmentId` (keeps events of one appointment in order) | `scheduling-service` |
+| `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled`, `AppointmentReminderDue`, `AppointmentCompleted` | `appointmentId` (keeps events of one appointment in order) | `scheduling-service` |
+| `billing-events` | `PaymentSucceeded`, `PaymentFailed` | `invoiceId` | `billing-service` |
 | `user-events-dlt` | Messages `scheduling-service` could not process | same as source | `scheduling-service` |
 | `appointment-events-dlt` | Messages `notification-service` could not process | same as source | `notification-service` |
+| `appointment-events-billing-dlt` | Messages `billing-service` could not process | same as source | `billing-service` |
+| `billing-events-dlt` | Payment events `notification-service` could not process | same as source | `notification-service` |
 
 All topics have 3 partitions. Automatic topic creation is disabled in Kafka: otherwise a consumer that starts first would create the topic with a single partition and miss events.
 
@@ -95,6 +99,17 @@ A message that fails is retried 3 times, 1 second apart. If it still fails, it i
 
 A job in `scheduling-service` runs every minute and emits `AppointmentReminderDue` once for each booked appointment starting within the next 24 hours. Rescheduling resets the reminder, so the new time gets its own.
 
+### Completion and billing
+
+A job in `scheduling-service` runs every minute and marks booked appointments whose end time has passed as `COMPLETED`, emitting `AppointmentCompleted`. Bookings and reschedules in the past are rejected, so an appointment can't be completed (and billed) the moment it is created, and a completed appointment can't be cancelled.
+
+`billing-service` turns each `AppointmentCompleted` into an invoice:
+
+- **Price**: proportional to the duration, at `billing.price-per-hour-cents` (default 5000 = 50.00 USD per hour), rounded down to whole cents. Money is stored as integer cents to avoid floating point errors.
+- **Charged once**: `invoice.appointment_id` is unique, so a redelivered event can't create a second invoice. The appointment id is also passed to the payment gateway as an idempotency key, the way real providers prevent double charges on retries.
+- **Simulated payments**: `PaymentGateway` accepts every card except for clients whose email starts with `declined`, so a failed payment is easy to try out.
+- The invoice and its `PaymentSucceeded` / `PaymentFailed` event are saved in one transaction (outbox), and `notification-service` emails the client.
+
 ### Distributed tracing
 
 Every service exports its spans to Jaeger over OTLP, and the trace id travels with each request:
@@ -112,6 +127,18 @@ scheduling-service       outbox publish appointment-events   (~0.5 s later: the 
 scheduling-service         appointment-events send
 notification-service         appointment-events process      (the email is sent here)
 ```
+
+Billing also shows up as one trace, through two outboxes (scheduling, then billing):
+
+```
+scheduling-service     outbox publish appointment-events   (AppointmentCompleted)
+notification-service     appointment-events process        (ignores it: no email for this type)
+billing-service          appointment-events process        (invoice + charge)
+billing-service            outbox publish billing-events
+notification-service         billing-events process        (payment email)
+```
+
+Scheduled jobs are not traced (`management.observations.enable.tasks.scheduled.execution: false`): the outbox relay polls every 500 ms, and tracing each poll would bury the useful traces. Traces of events created by a job start at "outbox publish".
 
 Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log lines of every service involved.
 
@@ -146,8 +173,12 @@ Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log
 - [x] Observability: health checks and Prometheus metrics
 - [x] Observability: distributed tracing across services and Kafka (OpenTelemetry + Jaeger)
 
-### Phase 5 — Billing
-- [ ] `billing-service` charges for completed appointments (simulated payments)
+### ✅ Phase 5 — Billing
+- [x] Appointments are marked `COMPLETED` when they end (`AppointmentCompleted` event)
+- [x] `billing-service` with its own PostgreSQL: one invoice per completed appointment, price by duration
+- [x] Simulated payment gateway with idempotency key; `PaymentSucceeded` / `PaymentFailed` events
+- [x] Payment emails from `notification-service`
+- [x] `/invoices` API through the gateway
 
 ## Getting started
 
@@ -166,11 +197,11 @@ docker compose up -d --build
 | **API (gateway)** | http://localhost:8080 |
 | Mailpit (sent emails) | http://localhost:8025 |
 | Jaeger (traces) | http://localhost:16686 |
-| Health of each service | http://localhost:{8080,8081,8082,8083}/actuator/health |
+| Health of each service | http://localhost:{8080,8081,8082,8083,8084}/actuator/health |
 | Prometheus metrics | http://localhost:{port}/actuator/prometheus |
 | Kafka (from your PC) | `localhost:9092` |
 
-Services are also reachable directly on 8081–8083 for debugging; clients should use the gateway.
+Services are also reachable directly on 8081–8084 for debugging; clients should use the gateway.
 
 ### Run tests
 
@@ -248,9 +279,29 @@ curl -X POST http://localhost:8080/appointments/<id>/reschedule \
 | Response | When |
 |---|---|
 | `200 OK` / `201 Created` | Done |
-| `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, or unknown professional/client |
+| `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, `startsAt` is in the past, or unknown professional/client |
 | `404 Not Found` | The appointment does not exist |
-| `409 Conflict` | The professional already has an appointment in that time slot, or rescheduling a cancelled appointment |
+| `409 Conflict` | The professional already has an appointment in that time slot, rescheduling an appointment that isn't booked, or cancelling a completed one |
+
+### Invoices
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/invoices?clientId={id}` | A client's invoices, newest first |
+| `GET` | `/invoices/{id}` | Get an invoice |
+
+```json
+{
+  "id": "0d126328-...",
+  "appointmentId": "4ec2f15b-...",
+  "clientId": "1463f2c8-...",
+  "amountCents": 5000,
+  "currency": "USD",
+  "status": "PAID"
+}
+```
+
+`status` is `PAID` or `PAYMENT_FAILED`. To try a failed payment, register a client whose email starts with `declined`.
 
 ### Emails
 
@@ -262,6 +313,8 @@ Every change sends an email to the client (visible in Mailpit):
 | `AppointmentRescheduled` | Your appointment was rescheduled |
 | `AppointmentCancelled` | Your appointment was cancelled |
 | `AppointmentReminderDue` | Reminder: your appointment is coming up |
+| `PaymentSucceeded` | Payment received |
+| `PaymentFailed` | Payment failed |
 
 ## Project structure
 
@@ -278,12 +331,17 @@ schedule-appointments/
 │       └── resources/db/migration/        # Flyway migrations
 ├── scheduling-service/
 │   └── src/
-│       ├── main/java/.../scheduling/      # REST API, outbox, reminders, user copy, Kafka config
+│       ├── main/java/.../scheduling/      # REST API, outbox, reminder and completion jobs, user copy, Kafka config
 │       ├── main/resources/db/migration/
 │       └── test/java/...                  # Testcontainers tests
-└── notification-service/
+├── notification-service/
+│   └── src/
+│       ├── main/java/.../notification/    # appointment and payment email listeners, idempotency, Kafka config
+│       ├── main/resources/db/migration/
+│       └── test/java/...
+└── billing-service/
     └── src/
-        ├── main/java/.../notification/    # email listener, idempotency, Kafka config
+        ├── main/java/.../billing/         # invoices, simulated payment gateway, outbox, Kafka config
         ├── main/resources/db/migration/
         └── test/java/...
 ```

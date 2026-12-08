@@ -21,6 +21,11 @@ public class KafkaConfig {
         return TopicBuilder.name(AppointmentEmailListener.TOPIC + "-dlt").partitions(3).replicas(1).build();
     }
 
+    @Bean
+    NewTopic billingEventsDeadLetterTopic() {
+        return TopicBuilder.name(PaymentEmailListener.TOPIC + "-dlt").partitions(3).replicas(1).build();
+    }
+
     /** Messages are JSON strings; convert them to the listener's parameter type (a record). */
     @Bean
     RecordMessageConverter messageConverter() {

@@ -16,6 +16,7 @@ public record AppointmentEvent(UUID eventId, String type, UUID appointmentId, UU
     public static final String CANCELLED = "AppointmentCancelled";
     public static final String RESCHEDULED = "AppointmentRescheduled";
     public static final String REMINDER_DUE = "AppointmentReminderDue";
+    public static final String COMPLETED = "AppointmentCompleted";
 
     /** client may be null for appointments booked before users existed (phase 2). */
     static AppointmentEvent of(String type, Appointment a, KnownUser client) {
