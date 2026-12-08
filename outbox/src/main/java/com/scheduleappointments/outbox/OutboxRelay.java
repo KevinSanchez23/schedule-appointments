@@ -17,21 +17,25 @@ import java.util.concurrent.TimeUnit;
 /**
  * Sends pending outbox events to Kafka in order. Delivery is at-least-once: if the app dies after sending
  * but before marking an event as published, it is sent again, so consumers must be idempotent.
+ *
+ * With several instances only one relays at a time (JobLock). Splitting the rows between instances
+ * (FOR UPDATE SKIP LOCKED) would be faster, but events of the same appointment could then be sent out of order.
  */
-// shortcut: assumes a single instance of the service; with several, add row locking (FOR UPDATE SKIP LOCKED)
 @ConditionalOnProperty(name = "outbox.relay.enabled", matchIfMissing = true)
 public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
     private final OutboxRepository repository;
+    private final JobLock lock;
     private final KafkaTemplate<String, String> kafka;
     private final Tracer tracer;
     private final Propagator propagator;
 
-    public OutboxRelay(OutboxRepository repository, KafkaTemplate<String, String> kafka,
+    public OutboxRelay(OutboxRepository repository, JobLock lock, KafkaTemplate<String, String> kafka,
                        ObjectProvider<Tracer> tracer, ObjectProvider<Propagator> propagator) {
         this.repository = repository;
+        this.lock = lock;
         this.kafka = kafka;
         this.tracer = tracer.getIfAvailable(() -> Tracer.NOOP);
         this.propagator = propagator.getIfAvailable(() -> Propagator.NOOP);
@@ -40,6 +44,9 @@ public class OutboxRelay {
     @Scheduled(fixedDelayString = "${outbox.relay.poll-interval:500ms}")
     @Transactional
     public void publishPending() {
+        if (!lock.tryAcquire("outbox-relay")) {
+            return;
+        }
         for (OutboxEvent event : repository.findTop100ByPublishedAtIsNullOrderByIdAsc()) {
             if (!publish(event)) {
                 return; // stop here so later events don't overtake this one; the next run retries it

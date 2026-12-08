@@ -1,5 +1,6 @@
 package com.scheduleappointments.scheduling;
 
+import com.scheduleappointments.outbox.JobLock;
 import com.scheduleappointments.outbox.Outbox;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -19,16 +20,21 @@ public class ReminderJob {
     private final AppointmentRepository appointments;
     private final KnownUserRepository users;
     private final Outbox outbox;
+    private final JobLock lock;
 
-    public ReminderJob(AppointmentRepository appointments, KnownUserRepository users, Outbox outbox) {
+    public ReminderJob(AppointmentRepository appointments, KnownUserRepository users, Outbox outbox, JobLock lock) {
         this.appointments = appointments;
         this.users = users;
         this.outbox = outbox;
+        this.lock = lock;
     }
 
     @Scheduled(fixedDelayString = "${reminders.check-interval:1m}")
     @Transactional
     public void sendDueReminders() {
+        if (!lock.tryAcquire("reminder-job")) {
+            return; // another instance is running it
+        }
         Instant now = Instant.now();
         for (Appointment a : appointments.findByStatusAndReminderSentFalseAndStartsAtBetween(
                 Appointment.Status.BOOKED, now, now.plus(LEAD_TIME))) {

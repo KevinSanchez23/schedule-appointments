@@ -83,7 +83,7 @@ Saving to the database and sending to Kafka are two different systems, so "save,
 
 `user-service`, `scheduling-service` and `billing-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
 
-The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox` and `OutboxRelay` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
+The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox`, `OutboxRelay` and `JobLock` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
 
 ```
 POST /appointments ──▶ [ appointment + outbox_event ]  (one transaction)
@@ -113,6 +113,14 @@ A job in `scheduling-service` runs every minute and marks booked appointments wh
 - **Charged once**: `invoice.appointment_id` is unique, so a redelivered event can't create a second invoice. The appointment id is also passed to the payment gateway as an idempotency key, the way real providers prevent double charges on retries.
 - **Simulated payments**: `PaymentGateway` accepts every card except for clients whose email starts with `declined`, so a failed payment is easy to try out.
 - The invoice and its `PaymentSucceeded` / `PaymentFailed` event are saved in one transaction (outbox), and `notification-service` emails the client.
+
+### Running several instances
+
+Every service can run more than one instance, but the scheduled jobs (the outbox relay, reminders and completion) must not run on two instances at once: both would read the same rows, emit the same reminder twice or send events twice.
+
+Each run first takes a **Postgres advisory lock** with the job's name (`JobLock`, `pg_try_advisory_xact_lock`). The instance that gets it does the work; the others skip that run without waiting. The lock belongs to the run's transaction, so it is released on commit, rollback or crash, and another instance takes over on the next run.
+
+The relay could split the rows between instances instead (`FOR UPDATE SKIP LOCKED`), which is faster, but then two instances could send `AppointmentBooked` and `AppointmentCancelled` of the same appointment in the wrong order. One relay at a time keeps the order.
 
 ### Distributed tracing
 
@@ -328,7 +336,7 @@ schedule-appointments/
 ├── Dockerfile                 # shared by all services (SERVICE build arg)
 ├── settings.gradle            # lists every service
 ├── gradlew / gradle/          # Gradle wrapper
-├── outbox/                    # shared library: transactional outbox (auto-configured)
+├── outbox/                    # shared library: transactional outbox and job lock (auto-configured)
 ├── api-gateway/               # routes only, configured in application.yml
 ├── user-service/
 │   └── src/main/
