@@ -2,8 +2,12 @@ package com.scheduleappointments.scheduling;
 
 import com.scheduleappointments.outbox.Outbox;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.web.PagedModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -20,7 +24,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -88,8 +91,10 @@ public class AppointmentController {
     }
 
     @GetMapping
-    public List<Appointment> byProfessional(@RequestParam UUID professionalId) {
-        return repository.findByProfessionalIdOrderByStartsAt(professionalId);
+    public PagedModel<Appointment> byProfessional(@RequestParam UUID professionalId,
+                                                  @RequestParam(defaultValue = "0") @Min(0) int page,
+                                                  @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return new PagedModel<>(repository.findByProfessionalIdOrderByStartsAtAscIdAsc(professionalId, PageRequest.of(page, size)));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

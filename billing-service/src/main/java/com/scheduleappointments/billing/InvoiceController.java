@@ -1,15 +1,19 @@
 package com.scheduleappointments.billing;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.web.PagedModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -32,8 +36,10 @@ public class InvoiceController {
 
     /** The logged-in client's invoices, newest first. */
     @GetMapping
-    public List<Invoice> mine(@AuthenticationPrincipal Jwt caller) {
-        return invoices.findByClientIdOrderByCreatedAtDesc(callerId(caller));
+    public PagedModel<Invoice> mine(@AuthenticationPrincipal Jwt caller,
+                                    @RequestParam(defaultValue = "0") @Min(0) int page,
+                                    @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return new PagedModel<>(invoices.findByClientIdOrderByCreatedAtDescIdDesc(callerId(caller), PageRequest.of(page, size)));
     }
 
     private static UUID callerId(Jwt caller) {

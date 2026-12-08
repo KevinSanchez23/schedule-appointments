@@ -4,6 +4,8 @@ import com.scheduleappointments.outbox.OutboxRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +34,9 @@ class BillingTest {
     @Autowired
     OutboxRepository outbox;
 
+    @Autowired
+    InvoiceController controller;
+
     @Test
     void bookingIsChargedOnceEvenIfTheEventArrivesTwice() {
         AppointmentEvent booked = booked("ana@example.com", Duration.ofHours(1));
@@ -39,7 +44,7 @@ class BillingTest {
         listener.on(booked);
         listener.on(booked); // redelivery
 
-        List<Invoice> clientInvoices = invoices.findByClientIdOrderByCreatedAtDesc(booked.clientId());
+        List<Invoice> clientInvoices = invoices.findByClientIdOrderByCreatedAtDescIdDesc(booked.clientId(), Pageable.unpaged()).getContent();
         assertEquals(1, clientInvoices.size());
         Invoice invoice = clientInvoices.getFirst();
         assertEquals(Invoice.Status.PAID, invoice.getStatus());
@@ -93,6 +98,32 @@ class BillingTest {
         listener.on(booked);
         listener.on(next(booked, "AppointmentRescheduled")); // the price paid at booking stays
         assertEquals(List.of("PaymentSucceeded"), paymentTypesOf(invoiceOf(booked)));
+    }
+
+    @Test
+    void clientsSeeOnlyTheirOwnInvoicesNewestFirstInPages() {
+        UUID client = UUID.randomUUID();
+        List<UUID> appointments = new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            AppointmentEvent booked = forClient(client, booked("ana@example.com", Duration.ofHours(1)));
+            listener.on(booked);
+            appointments.add(booked.appointmentId());
+        }
+        listener.on(booked("someone-else@example.com", Duration.ofHours(1)));
+
+        Jwt ana = Jwt.withTokenValue("test").header("alg", "RS256").subject(client.toString()).build();
+        var first = controller.mine(ana, 0, 2);
+        var second = controller.mine(ana, 1, 2);
+
+        assertEquals(List.of(appointments.get(2), appointments.get(1)),
+                first.getContent().stream().map(Invoice::getAppointmentId).toList());
+        assertEquals(List.of(appointments.get(0)), second.getContent().stream().map(Invoice::getAppointmentId).toList());
+        assertEquals(3, first.getMetadata().totalElements());
+    }
+
+    private static AppointmentEvent forClient(UUID client, AppointmentEvent e) {
+        return new AppointmentEvent(e.eventId(), e.type(), e.appointmentId(), e.professionalId(), client,
+                e.clientName(), e.clientEmail(), e.startsAt(), e.endsAt());
     }
 
     private static AppointmentEvent booked(String email, Duration duration) {

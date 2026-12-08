@@ -284,6 +284,15 @@ All requests go through the gateway at `http://localhost:8080`. Everything excep
 
 Without a valid token the answer is `401 Unauthorized`.
 
+Lists are paged with `?page=0&size=20` (`page` starts at 0, `size` is 1 to 100; other values are a `400`). The order is fixed, so pages never overlap or skip items:
+
+```json
+{
+  "content": [ ... ],
+  "page": { "size": 20, "number": 0, "totalElements": 3, "totalPages": 1 }
+}
+```
+
 ### Users
 
 | Method | Path | Description |
@@ -320,7 +329,7 @@ curl -X POST http://localhost:8080/auth/login \
 | `POST` | `/appointments` | Book an appointment as the logged-in client |
 | `POST` | `/appointments/{id}/reschedule` | Move an appointment to a new time |
 | `POST` | `/appointments/{id}/cancel` | Cancel an appointment (cancelling twice is a no-op) |
-| `GET` | `/appointments?professionalId={id}` | List a professional's appointments |
+| `GET` | `/appointments?professionalId={id}` | A professional's appointments by start time (paged) |
 
 ```bash
 curl -X POST http://localhost:8080/appointments \
@@ -350,7 +359,7 @@ curl -X POST http://localhost:8080/appointments/<id>/reschedule \
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/invoices` | The logged-in client's invoices, newest first |
+| `GET` | `/invoices` | The logged-in client's invoices, newest first (paged) |
 | `GET` | `/invoices/{id}` | Get one of your invoices (someone else's is a `404`) |
 
 ```json

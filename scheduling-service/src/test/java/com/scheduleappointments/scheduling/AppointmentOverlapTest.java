@@ -195,6 +195,27 @@ class AppointmentOverlapTest {
         assertDoesNotThrow(() -> controller.book(as(client), new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800))));
     }
 
+    @Test
+    void listingIsPagedInStartOrder() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        Instant t = Instant.parse("2027-08-01T09:00:00Z");
+        // booked out of order on purpose
+        for (int hour : new int[]{2, 0, 1}) {
+            controller.book(as(client), new AppointmentController.BookRequest(professional,
+                    t.plus(Duration.ofHours(hour)), t.plus(Duration.ofHours(hour)).plusSeconds(1800)));
+        }
+
+        var first = controller.byProfessional(professional, 0, 2);
+        var second = controller.byProfessional(professional, 1, 2);
+
+        assertEquals(List.of(t, t.plusSeconds(3600)), first.getContent().stream().map(Appointment::getStartsAt).toList());
+        assertEquals(List.of(t.plusSeconds(7200)), second.getContent().stream().map(Appointment::getStartsAt).toList());
+        assertEquals(3, first.getMetadata().totalElements());
+        assertEquals(2, first.getMetadata().totalPages());
+    }
+
     private static PaymentEventListener.PaymentEvent paymentEvent(String type, Appointment a) {
         return new PaymentEventListener.PaymentEvent(UUID.randomUUID(), type, UUID.randomUUID(), a.getId(), a.getClientId(),
                 "Ana", "ana@example.com", 2500, "USD");

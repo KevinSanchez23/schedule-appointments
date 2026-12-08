@@ -1,8 +1,9 @@
 package com.scheduleappointments.billing;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -12,5 +13,6 @@ public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
 
     Optional<Invoice> findByAppointmentId(UUID appointmentId);
 
-    List<Invoice> findByClientIdOrderByCreatedAtDesc(UUID clientId);
+    // id breaks ties, so pages never overlap or skip rows
+    Page<Invoice> findByClientIdOrderByCreatedAtDescIdDesc(UUID clientId, Pageable pageable);
 }
