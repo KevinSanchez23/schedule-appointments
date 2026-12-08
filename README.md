@@ -84,13 +84,15 @@ Saving to the database and sending to Kafka are two different systems, so "save,
 
 `user-service`, `scheduling-service` and `billing-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
 
-The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox`, `OutboxRelay` and `JobLock` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
+The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox`, `OutboxRelay`, `OutboxCleanup` and `JobLock` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
 
 ```
 POST /appointments ──▶ [ appointment + outbox_event ]  (one transaction)
                                     │
                OutboxRelay ─────────┘──▶ Kafka   (retries until it succeeds)
 ```
+
+Published events are kept for 7 days (`outbox.cleanup.retention`) so you can see what was sent, then `OutboxCleanup` deletes them every hour; otherwise the table would grow forever. Pending events are never deleted, however old.
 
 ### Idempotent consumers
 
