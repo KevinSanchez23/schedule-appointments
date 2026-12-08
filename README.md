@@ -1,5 +1,7 @@
 # Schedule Appointments
 
+[![CI](https://github.com/KevinSanchez23/schedule-appointments/actions/workflows/ci.yml/badge.svg)](https://github.com/KevinSanchez23/schedule-appointments/actions/workflows/ci.yml)
+
 An appointment booking platform (think barbershop, clinic or sports courts) built as **event-driven microservices** with Java 21, PostgreSQL and Kafka, all running in Docker.
 
 Clients book appointments with professionals. The core problem the system solves is **never allowing two overlapping bookings for the same professional**, even under concurrent requests.
