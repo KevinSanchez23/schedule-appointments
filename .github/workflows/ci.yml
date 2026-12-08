@@ -19,7 +19,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       # Testcontainers uses the Docker daemon that ubuntu-latest already has
-      - run: ./gradlew build
+      # gradlew is committed from Windows without the executable bit
+      - run: chmod +x gradlew && ./gradlew build
 
       - if: failure()
         uses: actions/upload-artifact@v4
