@@ -71,6 +71,12 @@ services:
       interval: 5s
       retries: 20
 
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686" # web UI: http://localhost:16686
+      - "4318:4318"   # OTLP over HTTP: services send their traces here
+
   mailpit:
     image: axllent/mailpit:v1.34
     ports:
@@ -83,6 +89,7 @@ services:
       args:
         SERVICE: scheduling-service
     environment:
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       DB_URL: jdbc:postgresql://postgres:5432/scheduling
       DB_USER: scheduler
       DB_PASSWORD: scheduler
@@ -101,6 +108,7 @@ services:
       args:
         SERVICE: user-service
     environment:
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       DB_URL: jdbc:postgresql://users-db:5432/users
       DB_USER: users
       DB_PASSWORD: users
@@ -119,6 +127,7 @@ services:
       args:
         SERVICE: notification-service
     environment:
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       DB_URL: jdbc:postgresql://notifications-db:5432/notifications
       DB_USER: notifications
       DB_PASSWORD: notifications
@@ -140,6 +149,7 @@ services:
       args:
         SERVICE: api-gateway
     environment:
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       USER_SERVICE_URL: http://user-service:8082
       SCHEDULING_SERVICE_URL: http://scheduling-service:8081
     ports:

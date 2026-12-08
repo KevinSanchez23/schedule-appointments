@@ -12,6 +12,7 @@ Clients book appointments with professionals. The core problem the system solves
 - **Apache Kafka** (KRaft mode, no Zookeeper) for events between services
 - **Spring Cloud Gateway** as the single entry point
 - **Spring Boot Actuator** + **Micrometer** for health checks and Prometheus metrics
+- **OpenTelemetry** + **Jaeger** for distributed tracing across HTTP and Kafka
 - **Docker / Docker Compose** to run everything locally
 - **Testcontainers** for integration tests against real infrastructure
 
@@ -94,6 +95,26 @@ A message that fails is retried 3 times, 1 second apart. If it still fails, it i
 
 A job in `scheduling-service` runs every minute and emits `AppointmentReminderDue` once for each booked appointment starting within the next 24 hours. Rescheduling resets the reminder, so the new time gets its own.
 
+### Distributed tracing
+
+Every service exports its spans to Jaeger over OTLP, and the trace id travels with each request:
+
+- **HTTP**: the gateway passes the `traceparent` header to the service it routes to.
+- **Kafka**: producer and listener observation put the trace id in a message header and read it back.
+- **Outbox**: events are sent later from another thread, which would start a new trace. So the outbox stores the `traceparent` of the request that created the event, and `OutboxRelay` continues that trace when it sends it.
+
+One booking shows up in Jaeger as a single trace:
+
+```
+api-gateway            http post /appointments/**
+scheduling-service       http post /appointments
+scheduling-service       outbox publish appointment-events   (~0.5 s later: the relay's poll interval)
+scheduling-service         appointment-events send
+notification-service         appointment-events process      (the email is sent here)
+```
+
+Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log lines of every service involved.
+
 ## Roadmap
 
 ### ✅ Phase 1 — Scheduling core
@@ -115,7 +136,7 @@ A job in `scheduling-service` runs every minute and emits `AppointmentReminderDu
 - [x] `scheduling-service` keeps a local copy of users and validates bookings against it
 - [x] Emails go to the client's real address
 
-### Phase 4 — Reliability and production readiness
+### ✅ Phase 4 — Reliability and production readiness
 - [x] Reminders 24 hours before each appointment
 - [x] Reschedule endpoint + `AppointmentRescheduled` event
 - [x] **Transactional Outbox** so events are never lost if Kafka is down
@@ -123,7 +144,7 @@ A job in `scheduling-service` runs every minute and emits `AppointmentReminderDu
 - [x] Dead letter topic for messages that keep failing
 - [x] API Gateway (Spring Cloud Gateway) as a single entry point
 - [x] Observability: health checks and Prometheus metrics
-- [ ] Observability: distributed tracing across services and Kafka
+- [x] Observability: distributed tracing across services and Kafka (OpenTelemetry + Jaeger)
 
 ### Phase 5 — Billing
 - [ ] `billing-service` charges for completed appointments (simulated payments)
@@ -144,6 +165,7 @@ docker compose up -d --build
 |---|---|
 | **API (gateway)** | http://localhost:8080 |
 | Mailpit (sent emails) | http://localhost:8025 |
+| Jaeger (traces) | http://localhost:16686 |
 | Health of each service | http://localhost:{8080,8081,8082,8083}/actuator/health |
 | Prometheus metrics | http://localhost:{port}/actuator/prometheus |
 | Kafka (from your PC) | `localhost:9092` |

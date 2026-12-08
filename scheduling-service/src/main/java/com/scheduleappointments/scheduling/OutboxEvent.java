@@ -18,16 +18,18 @@ public class OutboxEvent {
     private String topic;
     private String eventKey;
     private String payload;
+    private String traceParent;
     private Instant createdAt;
     private Instant publishedAt;
 
     protected OutboxEvent() {
     }
 
-    public OutboxEvent(String topic, String eventKey, String payload) {
+    public OutboxEvent(String topic, String eventKey, String payload, String traceParent) {
         this.topic = topic;
         this.eventKey = eventKey;
         this.payload = payload;
+        this.traceParent = traceParent;
         this.createdAt = Instant.now();
     }
 
@@ -39,5 +41,6 @@ public class OutboxEvent {
     public String getTopic() { return topic; }
     public String getEventKey() { return eventKey; }
     public String getPayload() { return payload; }
+    public String getTraceParent() { return traceParent; }
     public Instant getPublishedAt() { return publishedAt; }
 }

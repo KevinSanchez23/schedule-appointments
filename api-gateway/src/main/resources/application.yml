@@ -20,6 +20,18 @@ spring:
                 - Path=/appointments/**
 
 management:
+  tracing:
+    sampling:
+      probability: 1.0 # trace every request (fine for development)
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_URL:http://localhost:4318/v1/traces}
+  otlp:
+    metrics:
+      export:
+        enabled: false # metrics stay on /actuator/prometheus; Jaeger only takes traces
   endpoints:
     web:
       exposure:

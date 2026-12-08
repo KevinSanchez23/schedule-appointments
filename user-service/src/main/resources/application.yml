@@ -15,8 +15,23 @@ spring:
   kafka:
     # Messages are JSON strings, already serialized when they are saved to the outbox
     bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    # observation-enabled: the trace id travels in a Kafka header from producer to consumer
+    template:
+      observation-enabled: true
 
 management:
+  tracing:
+    sampling:
+      probability: 1.0 # trace every request (fine for development)
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_URL:http://localhost:4318/v1/traces}
+  otlp:
+    metrics:
+      export:
+        enabled: false # metrics stay on /actuator/prometheus; Jaeger only takes traces
   endpoints:
     web:
       exposure:
