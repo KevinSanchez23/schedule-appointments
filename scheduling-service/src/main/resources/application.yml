@@ -19,3 +19,12 @@ spring:
       properties:
         # consumers have their own event class, so don't send this service's class name
         spring.json.add.type.headers: false
+    consumer:
+      group-id: scheduling-service
+      auto-offset-reset: earliest
+      # ErrorHandlingDeserializer: a malformed message is logged and skipped instead of blocking the partition forever
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        spring.json.value.default.type: com.scheduleappointments.scheduling.UserEventListener$UserEvent
+        spring.json.use.type.headers: false

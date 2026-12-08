@@ -14,6 +14,22 @@ services:
       interval: 5s
       retries: 10
 
+  # Each service owns its database: user-service gets its own Postgres
+  users-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: users
+      POSTGRES_PASSWORD: users
+      POSTGRES_DB: users
+    ports:
+      - "5433:5432"
+    volumes:
+      - users-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U users"]
+      interval: 5s
+      retries: 10
+
   kafka:
     image: apache/kafka:4.4.0
     ports:
@@ -32,6 +48,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Only the owning service creates its topics (NewTopic bean, 3 partitions). Otherwise a consumer that starts
+      # first auto-creates the topic with 1 partition and misses events on partitions added later.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
       interval: 5s
@@ -61,6 +80,24 @@ services:
       kafka:
         condition: service_healthy
 
+  user-service:
+    build:
+      context: .
+      args:
+        SERVICE: user-service
+    environment:
+      DB_URL: jdbc:postgresql://users-db:5432/users
+      DB_USER: users
+      DB_PASSWORD: users
+      KAFKA_SERVERS: kafka:29092
+    ports:
+      - "8082:8082"
+    depends_on:
+      users-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
   notification-service:
     build:
       context: .
@@ -77,3 +114,4 @@ services:
 
 volumes:
   pgdata:
+  users-data:

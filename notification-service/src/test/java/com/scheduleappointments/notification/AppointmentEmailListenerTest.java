@@ -13,28 +13,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppointmentEmailListenerTest {
 
-    private static AppointmentEvent event(String type) {
+    private static AppointmentEvent event(String type, String clientEmail) {
         Instant start = Instant.parse("2027-01-10T10:00:00Z");
-        return new AppointmentEvent(type, UUID.randomUUID(), UUID.randomUUID(),
-                UUID.fromString("00000000-0000-0000-0000-000000000002"), start, start.plusSeconds(3600));
+        return new AppointmentEvent(type, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                "Ana", clientEmail, start, start.plusSeconds(3600));
     }
 
     @Test
-    void bookedEventBuildsConfirmationEmail() {
-        SimpleMailMessage email = AppointmentEmailListener.toEmail(event("AppointmentBooked"));
+    void bookedEventBuildsConfirmationEmailToTheClient() {
+        SimpleMailMessage email = AppointmentEmailListener.toEmail(event("AppointmentBooked", "ana@example.com"));
 
         assertEquals("Your appointment is confirmed", email.getSubject());
-        assertArrayEquals(new String[]{"client-00000000-0000-0000-0000-000000000002@schedule-appointments.local"}, email.getTo());
+        assertArrayEquals(new String[]{"ana@example.com"}, email.getTo());
+        assertTrue(email.getText().startsWith("Hi Ana,"));
         assertTrue(email.getText().contains("2027-01-10T10:00:00Z"));
     }
 
     @Test
     void cancelledEventBuildsCancellationEmail() {
-        assertEquals("Your appointment was cancelled", AppointmentEmailListener.toEmail(event("AppointmentCancelled")).getSubject());
+        assertEquals("Your appointment was cancelled",
+                AppointmentEmailListener.toEmail(event("AppointmentCancelled", "ana@example.com")).getSubject());
     }
 
     @Test
     void unknownEventIsIgnored() {
-        assertNull(AppointmentEmailListener.toEmail(event("SomethingElse")));
+        assertNull(AppointmentEmailListener.toEmail(event("SomethingElse", "ana@example.com")));
+    }
+
+    @Test
+    void eventWithoutClientEmailIsIgnored() {
+        assertNull(AppointmentEmailListener.toEmail(event("AppointmentBooked", null)));
     }
 }

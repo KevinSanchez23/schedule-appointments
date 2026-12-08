@@ -22,34 +22,37 @@ public class AppointmentEmailListener {
     public void on(AppointmentEvent event) {
         SimpleMailMessage email = toEmail(event);
         if (email == null) {
-            log.info("Ignoring event type {}", event.type());
+            log.info("Skipping {} for appointment {} (unknown type or no client email)", event.type(), event.appointmentId());
             return;
         }
         mailSender.send(email);
         log.info("Sent {} email for appointment {}", event.type(), event.appointmentId());
     }
 
+    /** Returns null when there is nothing to send. */
     static SimpleMailMessage toEmail(AppointmentEvent event) {
         String subject = switch (event.type()) {
             case "AppointmentBooked" -> "Your appointment is confirmed";
             case "AppointmentCancelled" -> "Your appointment was cancelled";
             default -> null;
         };
-        if (subject == null) {
+        // clientEmail is missing for appointments booked before user-service existed
+        if (subject == null || event.clientEmail() == null) {
             return null;
         }
         SimpleMailMessage email = new SimpleMailMessage();
         email.setFrom("no-reply@schedule-appointments.local");
-        // shortcut: fake address built from the client id; phase 3 uses the real email from user-service
-        email.setTo("client-" + event.clientId() + "@schedule-appointments.local");
+        email.setTo(event.clientEmail());
         email.setSubject(subject);
         email.setText("""
-                %s
+                Hi %s,
+
+                %s.
 
                 Appointment: %s
                 From: %s
                 To:   %s (UTC)
-                """.formatted(subject, event.appointmentId(), event.startsAt(), event.endsAt()));
+                """.formatted(event.clientName(), subject, event.appointmentId(), event.startsAt(), event.endsAt()));
         return email;
     }
 }

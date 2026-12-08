@@ -27,9 +27,9 @@ HTTP ──▶ scheduling-service ── appointment-events ─▶ Kafka ──�
 
 | Service | Responsibility | Database | Status |
 |---|---|---|---|
-| `scheduling-service` | Book, cancel, reschedule and list appointments | `scheduling` | ✅ Phase 1 |
+| `scheduling-service` | Book, cancel, reschedule and list appointments. Keeps a local copy of users (`known_user`) | `scheduling` (container `postgres`) | ✅ Phase 1 |
 | `notification-service` | Consumes appointment events and sends emails (confirmations, reminders) | `notifications` (from phase 4, for idempotency) | ✅ Phase 2 |
-| `user-service` | Registers clients and professionals | `users` | Phase 3 |
+| `user-service` | Registers clients and professionals | `users` (container `users-db`) | ✅ Phase 3 |
 | `billing-service` | Charges for completed appointments | `billing` | Phase 5 |
 
 ### Kafka topics
@@ -39,7 +39,13 @@ HTTP ──▶ scheduling-service ── appointment-events ─▶ Kafka ──�
 | `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled` | `appointmentId` (keeps events of one appointment in order) |
 | `user-events` | `UserRegistered` | `userId` |
 
-Services do not call each other over HTTP. For example, `scheduling-service` keeps its own local copy of users built from `UserRegistered` events.
+Each topic is created by the service that owns it (3 partitions). Automatic topic creation is disabled in Kafka: otherwise a consumer that starts first would create the topic with a single partition and miss events.
+
+Services do not call each other over HTTP:
+
+- `scheduling-service` keeps its own local copy of users built from `UserRegistered` events, and rejects bookings whose professional or client it doesn't know.
+- Appointment events carry the client's name and email, so `notification-service` can send the email without looking the user up.
+- This is **eventually consistent**: a user registered a moment ago may take a fraction of a second to reach `scheduling-service`. Booking in that window returns `400` and can be retried.
 
 ### Preventing double booking
 
@@ -69,11 +75,11 @@ If two bookings for the same professional overlap, the second insert fails and t
 - [x] `notification-service` consumes them and sends emails
 - [x] Mailpit (fake SMTP server with a web UI) to inspect sent emails
 
-### Phase 3 — Users
-- [ ] `user-service` to register clients and professionals
-- [ ] `UserRegistered` event
-- [ ] `scheduling-service` keeps a local copy of users and validates bookings against it
-- [ ] Emails go to the client's real address
+### ✅ Phase 3 — Users
+- [x] `user-service` to register clients and professionals, with its own PostgreSQL
+- [x] `UserRegistered` event
+- [x] `scheduling-service` keeps a local copy of users and validates bookings against it
+- [x] Emails go to the client's real address
 
 ### Phase 4 — Reliability and production readiness
 - [ ] Reminders 24 hours before each appointment
@@ -102,6 +108,7 @@ docker compose up -d --build
 | What | URL |
 |---|---|
 | `scheduling-service` API | http://localhost:8081 |
+| `user-service` API | http://localhost:8082 |
 | Mailpit (sent emails) | http://localhost:8025 |
 | Kafka (from your PC) | `localhost:9092` |
 
@@ -123,10 +130,25 @@ $env:JAVA_HOME="$HOME\.jdks\corretto-21.0.13.1"; .\gradlew test
 
 ```bash
 docker compose down        # keep data
-docker compose down -v     # also delete the database volume
+docker compose down -v     # also delete the database volumes
 ```
 
-## API (scheduling-service)
+## API
+
+### user-service
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/users` | Register a client or professional |
+| `GET` | `/users/{id}` | Get a user |
+
+```bash
+curl -X POST http://localhost:8082/users   -H "Content-Type: application/json"   -d '{"name": "Ana", "email": "ana@example.com", "role": "CLIENT"}'
+```
+
+`role` is `CLIENT` or `PROFESSIONAL`. Emails are stored in lowercase and must be unique (`409 Conflict` otherwise).
+
+### scheduling-service
 
 | Method | Path | Description |
 |---|---|---|
@@ -140,8 +162,8 @@ Example:
 curl -X POST http://localhost:8081/appointments \
   -H "Content-Type: application/json" \
   -d '{
-        "professionalId": "00000000-0000-0000-0000-000000000001",
-        "clientId": "00000000-0000-0000-0000-000000000002",
+        "professionalId": "<id of a PROFESSIONAL from user-service>",
+        "clientId": "<id of a CLIENT from user-service>",
         "startsAt": "2027-01-10T10:00:00Z",
         "endsAt": "2027-01-10T11:00:00Z"
       }'
@@ -150,7 +172,7 @@ curl -X POST http://localhost:8081/appointments \
 | Response | When |
 |---|---|
 | `201 Created` | Appointment booked |
-| `400 Bad Request` | Missing fields or `endsAt` is not after `startsAt` |
+| `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, or unknown professional/client |
 | `404 Not Found` | Cancelling an appointment that does not exist |
 | `409 Conflict` | The professional already has an appointment in that time slot |
 
@@ -168,7 +190,12 @@ schedule-appointments/
 │       ├── main/java/com/scheduleappointments/scheduling/
 │       ├── main/resources/db/migration/   # Flyway migrations
 │       └── test/java/...                  # Testcontainers tests
-└── notification-service/
+├── notification-service/
+│   ├── build.gradle
+│   └── src/main/java/com/scheduleappointments/notification/
+└── user-service/
     ├── build.gradle
-    └── src/main/java/com/scheduleappointments/notification/
+    └── src/
+        ├── main/java/com/scheduleappointments/user/
+        └── main/resources/db/migration/
 ```
