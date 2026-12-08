@@ -235,7 +235,10 @@ Services are also reachable directly on 8081–8084 for debugging; clients shoul
 
 ### Run tests
 
-Tests start their own PostgreSQL container, so Docker must be running.
+Tests start their own PostgreSQL and Kafka containers (Testcontainers), so Docker must be running. They don't need `docker compose up`.
+
+- Most tests switch Kafka off and check the events written to the outbox table.
+- `KafkaIntegrationTest` runs `scheduling-service` against a real Kafka with everything on: a `UserRegistered` message reaches the listener, a booking goes through the outbox relay to `appointment-events` (3 partitions, created by the service), and a malformed message ends up in `user-events-dlt`.
 
 ```bash
 ./gradlew test
