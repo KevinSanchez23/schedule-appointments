@@ -20,6 +20,10 @@ spring:
       observation-enabled: true
 
 management:
+  observations:
+    enable:
+      # The outbox relay polls every 500ms: tracing each poll would flood Jaeger with empty traces
+      tasks.scheduled.execution: false
   tracing:
     sampling:
       probability: 1.0 # trace every request (fine for development)
