@@ -24,6 +24,11 @@ spring:
                 - Path=/invoices/**
 
 management:
+  metrics:
+    distribution:
+      # buckets on /actuator/prometheus, so Grafana can compute latency percentiles (p95) across instances
+      percentiles-histogram:
+        http.server.requests: true
   tracing:
     sampling:
       probability: 1.0 # trace every request (fine for development)

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: schedule-appointments
+    folder: Schedule Appointments
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards # monitoring/grafana/dashboards, mounted by docker-compose

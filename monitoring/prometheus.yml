@@ -1,0 +1,19 @@
+# Prometheus pulls the metrics every service exposes on /actuator/prometheus
+global:
+  scrape_interval: 5s # short so the dashboard reacts quickly while you try the API (15s+ is usual)
+
+scrape_configs:
+  - job_name: services
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # the "service" label is what the Grafana dashboard groups by
+      - targets: ['api-gateway:8080']
+        labels: { service: api-gateway }
+      - targets: ['scheduling-service:8081']
+        labels: { service: scheduling-service }
+      - targets: ['user-service:8082']
+        labels: { service: user-service }
+      - targets: ['notification-service:8083']
+        labels: { service: notification-service }
+      - targets: ['billing-service:8084']
+        labels: { service: billing-service }

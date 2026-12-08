@@ -14,6 +14,6 @@ import org.springframework.context.annotation.Import;
 // Adds this package to the ones Spring Boot scans for JPA entities and repositories (OutboxEvent, OutboxRepository),
 // alongside the service's own package. Must run before the JPA repositories auto-configuration reads that list.
 @AutoConfigurationPackage
-@Import({Outbox.class, OutboxRelay.class, OutboxCleanup.class, JobLock.class})
+@Import({Outbox.class, OutboxRelay.class, OutboxCleanup.class, OutboxMetrics.class, JobLock.class})
 public class OutboxAutoConfiguration {
 }

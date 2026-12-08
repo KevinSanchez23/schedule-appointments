@@ -35,6 +35,11 @@ billing:
   currency: USD
 
 management:
+  metrics:
+    distribution:
+      # buckets on /actuator/prometheus, so Grafana can compute latency percentiles (p95) across instances
+      percentiles-histogram:
+        http.server.requests: true
   observations:
     enable:
       # The outbox relay polls every 500ms: tracing each poll would flood Jaeger with empty traces

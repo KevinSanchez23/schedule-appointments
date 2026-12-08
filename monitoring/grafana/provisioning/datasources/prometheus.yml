@@ -1,0 +1,9 @@
+# Loaded when Grafana starts: no manual setup in the UI
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus # the dashboard refers to it by this uid
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true

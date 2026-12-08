@@ -16,6 +16,7 @@ Clients book appointments with professionals. The core problem the system solves
 - **Spring Security** — JWT (RS256) issued by `user-service`, checked by every service
 - **Spring Boot Actuator** + **Micrometer** for health checks and Prometheus metrics
 - **OpenTelemetry** + **Jaeger** for distributed tracing across HTTP and Kafka
+- **Prometheus** + **Grafana** for metrics and a ready-made dashboard
 - **Docker / Docker Compose** to run everything locally
 - **Testcontainers** for integration tests against real infrastructure
 
@@ -86,7 +87,7 @@ Saving to the database and sending to Kafka are two different systems, so "save,
 
 `user-service`, `scheduling-service` and `billing-service` instead save the event to an `outbox_event` table **in the same transaction** as the change. `OutboxRelay` then sends pending events to Kafka every 500 ms, in order, and marks them as published. If Kafka is down, the API keeps working and the events wait in the table until it is back.
 
-The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox`, `OutboxRelay`, `OutboxCleanup` and `JobLock` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
+The outbox lives in a shared Gradle module, `outbox/`. A service only adds `implementation project(':outbox')`: Spring Boot auto-configuration registers `Outbox`, `OutboxRelay`, `OutboxCleanup`, `OutboxMetrics` and `JobLock` and adds `OutboxEvent` to the JPA scan. Each service still creates the `outbox_event` table in its own Flyway migrations, since every service owns its schema.
 
 ```
 POST /appointments ──▶ [ appointment + outbox_event ]  (one transaction)
@@ -186,6 +187,20 @@ Scheduled jobs are not traced (`management.observations.enable.tasks.scheduled.e
 
 Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log lines of every service involved.
 
+### Metrics: Prometheus and Grafana
+
+Traces show one request in detail; metrics show the whole system over time. Every service exposes `/actuator/prometheus`, Prometheus scrapes them every 5 seconds (`monitoring/prometheus.yml`), and Grafana opens with the **Schedule Appointments** dashboard already loaded (provisioned from `monitoring/grafana/`, no setup in the UI):
+
+| Panel | What it tells you |
+|---|---|
+| Requests per second, latency p95, error responses | Traffic and health of each service's HTTP API |
+| Bookings | `POST /appointments` by status: booked (201) vs slot taken (409) |
+| Outbox: events waiting for Kafka | `outbox_events_pending`, a custom metric from the outbox module. Near 0 normally; it climbs while Kafka is down and drains when it is back |
+| Kafka messages processed, consumer lag, listener time | Whether consumers keep up with the events |
+| Heap used, CPU | JVM of each service |
+
+Latency percentiles come from histogram buckets (`management.metrics.distribution.percentiles-histogram.http.server.requests`), so they can be added up across instances, unlike percentiles computed inside each service.
+
 ## Roadmap
 
 ### ✅ Phase 1 — Scheduling core
@@ -216,6 +231,7 @@ Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log
 - [x] API Gateway (Spring Cloud Gateway) as a single entry point
 - [x] Observability: health checks and Prometheus metrics
 - [x] Observability: distributed tracing across services and Kafka (OpenTelemetry + Jaeger)
+- [x] Later: metrics dashboard with Prometheus + Grafana
 
 ### ✅ Phase 5 — Billing
 - [x] Appointments are marked `COMPLETED` when they end (`AppointmentCompleted` event)
@@ -242,6 +258,8 @@ docker compose up -d --build
 | **API (gateway)** | http://localhost:8080 |
 | Mailpit (sent emails) | http://localhost:8025 |
 | Jaeger (traces) | http://localhost:16686 |
+| **Grafana (dashboard)** | http://localhost:3000 (no login) |
+| Prometheus | http://localhost:9090 |
 | Health of each service | http://localhost:{8080,8081,8082,8083,8084}/actuator/health |
 | Prometheus metrics | http://localhost:{port}/actuator/prometheus |
 | Kafka (from your PC) | `localhost:9092` |
@@ -394,6 +412,7 @@ Every change sends an email to the client (visible in Mailpit):
 ```
 schedule-appointments/
 ├── docker-compose.yml
+├── monitoring/                # Prometheus scrape config, Grafana datasource and dashboard
 ├── Dockerfile                 # shared by all services (SERVICE build arg)
 ├── settings.gradle            # lists every service
 ├── gradlew / gradle/          # Gradle wrapper

@@ -12,6 +12,8 @@ public interface OutboxRepository extends JpaRepository<OutboxEvent, Long> {
 
     List<OutboxEvent> findTop100ByPublishedAtIsNullOrderByIdAsc();
 
+    long countByPublishedAtIsNull();
+
     // One DELETE statement instead of loading every row first
     @Modifying
     @Query("delete from OutboxEvent e where e.publishedAt < :cutoff")
