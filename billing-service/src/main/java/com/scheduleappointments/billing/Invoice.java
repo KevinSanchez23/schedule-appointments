@@ -13,7 +13,7 @@ import java.util.UUID;
 @Table(name = "invoice")
 public class Invoice {
 
-    public enum Status { PAID, PAYMENT_FAILED }
+    public enum Status { PAID, PAYMENT_FAILED, REFUNDED }
 
     @Id
     private UUID id;
@@ -43,6 +43,13 @@ public class Invoice {
         this.currency = currency;
         this.status = status;
         this.createdAt = Instant.now();
+    }
+
+    public void refund() {
+        if (status != Status.PAID) {
+            throw new IllegalStateException("Only a paid invoice can be refunded, this one is " + status);
+        }
+        status = Status.REFUNDED;
     }
 
     public UUID getId() { return id; }

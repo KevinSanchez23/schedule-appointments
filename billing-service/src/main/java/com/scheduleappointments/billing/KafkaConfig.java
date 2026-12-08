@@ -16,7 +16,7 @@ import org.springframework.util.backoff.FixedBackOff;
 public class KafkaConfig {
 
     // notification-service already owns "appointment-events-dlt"; billing gets its own so each team sees only its failures
-    static final String DEAD_LETTER_TOPIC = AppointmentCompletedListener.TOPIC + "-billing-dlt";
+    static final String DEAD_LETTER_TOPIC = AppointmentPaymentListener.TOPIC + "-billing-dlt";
 
     /** Topic this service owns (it is the producer). */
     @Bean

@@ -48,7 +48,10 @@ public class PaymentEmailListener {
             case "PaymentSucceeded" -> new String[]{"Payment received",
                     "We charged " + amount + " for your appointment. Thank you!"};
             case "PaymentFailed" -> new String[]{"Payment failed",
-                    "We could not charge " + amount + " for your appointment. Please update your payment method."};
+                    "We could not charge " + amount + ", so your appointment was cancelled. "
+                            + "Please book again with another payment method."};
+            case "PaymentRefunded" -> new String[]{"Refund issued",
+                    "Your appointment was cancelled and we refunded " + amount + "."};
             default -> null;
         };
         if (subjectAndBody == null || event.clientEmail() == null) {

@@ -17,4 +17,9 @@ public class PaymentGateway {
     public boolean charge(UUID idempotencyKey, String clientEmail, long amountCents, String currency) {
         return clientEmail != null && !clientEmail.startsWith("declined");
     }
+
+    /** Refunds a charge in full. idempotencyKey: the invoice id, so a retried refund is not paid out twice. */
+    public void refund(UUID idempotencyKey, long amountCents, String currency) {
+        // simulated: refunds always succeed. A real one would throw on failure, and the listener's retries would apply.
+    }
 }

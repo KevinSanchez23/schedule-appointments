@@ -51,6 +51,9 @@ class AppointmentOverlapTest {
     @Autowired
     OutboxRepository outbox;
 
+    @Autowired
+    PaymentEventListener paymentEventListener;
+
     @Test
     void overlappingBookingIsRejectedUntilTheFirstIsCancelled() {
         UUID professional = UUID.randomUUID();
@@ -167,6 +170,34 @@ class AppointmentOverlapTest {
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class, () -> controller.reschedule(stranger,
                 booked.getId(), new AppointmentController.RescheduleRequest(t.plusSeconds(3600), t.plusSeconds(5400)))).getStatusCode());
         assertEquals(Appointment.Status.BOOKED, repository.findById(booked.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void failedPaymentCancelsTheAppointmentOnce() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        Instant t = Instant.parse("2027-07-01T09:00:00Z");
+        Appointment unpaid = controller.book(as(client), new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800)));
+        Appointment paid = controller.book(as(client), new AppointmentController.BookRequest(professional, t.plusSeconds(3600), t.plusSeconds(5400)));
+
+        var failed = paymentEvent("PaymentFailed", unpaid);
+        paymentEventListener.on(failed);
+        paymentEventListener.on(failed); // redelivery
+        paymentEventListener.on(paymentEvent("PaymentSucceeded", paid));
+
+        assertEquals(Appointment.Status.CANCELLED, repository.findById(unpaid.getId()).orElseThrow().getStatus());
+        assertEquals(List.of("AppointmentBooked", "AppointmentCancelled"), typesOf(unpaid));
+        assertEquals(Appointment.Status.BOOKED, repository.findById(paid.getId()).orElseThrow().getStatus());
+        assertEquals(List.of("AppointmentBooked"), typesOf(paid));
+
+        // the freed slot can be booked again
+        assertDoesNotThrow(() -> controller.book(as(client), new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800))));
+    }
+
+    private static PaymentEventListener.PaymentEvent paymentEvent(String type, Appointment a) {
+        return new PaymentEventListener.PaymentEvent(UUID.randomUUID(), type, UUID.randomUUID(), a.getId(), a.getClientId(),
+                "Ana", "ana@example.com", 2500, "USD");
     }
 
     // What Spring Security passes to the controller after validating a real token

@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BillingTest {
 
     @Autowired
-    AppointmentCompletedListener listener;
+    AppointmentPaymentListener listener;
 
     @Autowired
     InvoiceRepository invoices;
@@ -32,21 +32,14 @@ class BillingTest {
     @Autowired
     OutboxRepository outbox;
 
-    private static AppointmentEvent completed(UUID client, String email, Duration duration) {
-        Instant start = Instant.parse("2027-01-10T10:00:00Z");
-        return new AppointmentEvent(UUID.randomUUID(), "AppointmentCompleted", UUID.randomUUID(), UUID.randomUUID(),
-                client, "Ana", email, start, start.plus(duration));
-    }
-
     @Test
-    void completedAppointmentIsChargedOnceEvenIfTheEventArrivesTwice() {
-        UUID client = UUID.randomUUID();
-        AppointmentEvent event = completed(client, "ana@example.com", Duration.ofHours(1));
+    void bookingIsChargedOnceEvenIfTheEventArrivesTwice() {
+        AppointmentEvent booked = booked("ana@example.com", Duration.ofHours(1));
 
-        listener.on(event);
-        listener.on(event); // redelivery
+        listener.on(booked);
+        listener.on(booked); // redelivery
 
-        List<Invoice> clientInvoices = invoices.findByClientIdOrderByCreatedAtDesc(client);
+        List<Invoice> clientInvoices = invoices.findByClientIdOrderByCreatedAtDesc(booked.clientId());
         assertEquals(1, clientInvoices.size());
         Invoice invoice = clientInvoices.getFirst();
         assertEquals(Invoice.Status.PAID, invoice.getStatus());
@@ -56,28 +49,72 @@ class BillingTest {
 
     @Test
     void declinedCardIsRecordedAsFailedPayment() {
-        UUID client = UUID.randomUUID();
-        listener.on(completed(client, "declined-ana@example.com", Duration.ofMinutes(90)));
+        AppointmentEvent booked = booked("declined-ana@example.com", Duration.ofMinutes(90));
+        listener.on(booked);
 
-        Invoice invoice = invoices.findByClientIdOrderByCreatedAtDesc(client).getFirst();
+        Invoice invoice = invoiceOf(booked);
         assertEquals(Invoice.Status.PAYMENT_FAILED, invoice.getStatus());
         assertEquals(7500, invoice.getAmountCents()); // 1.5 h at 50.00/h
+        assertEquals(List.of("PaymentFailed"), paymentTypesOf(invoice)); // scheduling-service cancels the appointment
+    }
+
+    @Test
+    void cancellingAPaidAppointmentRefundsItOnce() {
+        AppointmentEvent booked = booked("ana@example.com", Duration.ofHours(1));
+        listener.on(booked);
+
+        AppointmentEvent cancelled = next(booked, "AppointmentCancelled");
+        listener.on(cancelled);
+        listener.on(cancelled); // redelivery
+
+        Invoice invoice = invoiceOf(booked);
+        assertEquals(Invoice.Status.REFUNDED, invoice.getStatus());
+        assertEquals(List.of("PaymentSucceeded", "PaymentRefunded"), paymentTypesOf(invoice));
+    }
+
+    @Test
+    void cancellationAfterAFailedPaymentHasNothingToRefund() {
+        // the cancellation scheduling-service sends back after PaymentFailed (the compensating step)
+        AppointmentEvent booked = booked("declined-ana@example.com", Duration.ofHours(1));
+        listener.on(booked);
+        listener.on(next(booked, "AppointmentCancelled"));
+
+        Invoice invoice = invoiceOf(booked);
+        assertEquals(Invoice.Status.PAYMENT_FAILED, invoice.getStatus());
         assertEquals(List.of("PaymentFailed"), paymentTypesOf(invoice));
     }
 
     @Test
-    void otherAppointmentEventsAreIgnored() {
-        UUID client = UUID.randomUUID();
-        AppointmentEvent booked = completed(client, "ana@example.com", Duration.ofHours(1));
-        listener.on(new AppointmentEvent(booked.eventId(), "AppointmentBooked", booked.appointmentId(), booked.professionalId(),
-                client, "Ana", "ana@example.com", booked.startsAt(), booked.endsAt()));
+    void otherAppointmentEventsChangeNothing() {
+        AppointmentEvent booked = booked("ana@example.com", Duration.ofHours(1));
+        listener.on(next(booked, "AppointmentCompleted")); // never booked here: no invoice is created
+        assertTrue(invoices.findByAppointmentId(booked.appointmentId()).isEmpty());
 
-        assertTrue(invoices.findByClientIdOrderByCreatedAtDesc(client).isEmpty());
+        listener.on(booked);
+        listener.on(next(booked, "AppointmentRescheduled")); // the price paid at booking stays
+        assertEquals(List.of("PaymentSucceeded"), paymentTypesOf(invoiceOf(booked)));
+    }
+
+    private static AppointmentEvent booked(String email, Duration duration) {
+        Instant start = Instant.parse("2027-01-10T10:00:00Z");
+        return new AppointmentEvent(UUID.randomUUID(), "AppointmentBooked", UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), "Ana", email, start, start.plus(duration));
+    }
+
+    /** A later event of the same appointment. */
+    private static AppointmentEvent next(AppointmentEvent e, String type) {
+        return new AppointmentEvent(UUID.randomUUID(), type, e.appointmentId(), e.professionalId(), e.clientId(),
+                e.clientName(), e.clientEmail(), e.startsAt(), e.endsAt());
+    }
+
+    private Invoice invoiceOf(AppointmentEvent event) {
+        return invoices.findByAppointmentId(event.appointmentId()).orElseThrow();
     }
 
     private List<String> paymentTypesOf(Invoice invoice) {
         return outbox.findAll().stream()
                 .filter(e -> e.getEventKey().equals(invoice.getId().toString()))
+                .sorted((x, y) -> x.getId().compareTo(y.getId()))
                 .map(e -> e.getPayload().replaceAll(".*\"type\":\"([^\"]+)\".*", "$1"))
                 .toList();
     }

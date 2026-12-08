@@ -29,6 +29,7 @@ Client ──▶ api-gateway ──┼──▶ scheduling-service ──── 
                          │                                                 │                          │
                          └──▶ billing-service ◀────────────────────────────┘                          │
                                 (billing-db) ───────── billing-events ────────────────────────────────┘
+                                                            └──▶ scheduling-service (cancels appointments whose payment failed)
 ```
 
 All arrows between services are Kafka topics; the gateway is the only HTTP hop.
@@ -39,7 +40,7 @@ All arrows between services are Kafka topics; the gateway is the only HTTP hop.
 | `user-service` | 8082 | Registers clients and professionals | `users` (container `users-db`) |
 | `scheduling-service` | 8081 | Books, cancels, reschedules and lists appointments; sends reminders. Keeps a local copy of users (`known_user`) | `scheduling` (container `postgres`) |
 | `notification-service` | 8083 | Consumes appointment and payment events and sends emails | `notifications` (container `notifications-db`) |
-| `billing-service` | 8084 | Charges completed appointments (simulated payments) and keeps invoices | `billing` (container `billing-db`) |
+| `billing-service` | 8084 | Charges appointments when they are booked, refunds them if cancelled (simulated payments), keeps invoices | `billing` (container `billing-db`) |
 
 ### Kafka topics
 
@@ -47,11 +48,12 @@ All arrows between services are Kafka topics; the gateway is the only HTTP hop.
 |---|---|---|---|
 | `user-events` | `UserRegistered` | `userId` | `user-service` |
 | `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled`, `AppointmentReminderDue`, `AppointmentCompleted` | `appointmentId` (keeps events of one appointment in order) | `scheduling-service` |
-| `billing-events` | `PaymentSucceeded`, `PaymentFailed` | `invoiceId` | `billing-service` |
+| `billing-events` | `PaymentSucceeded`, `PaymentFailed`, `PaymentRefunded` | `invoiceId` | `billing-service` |
 | `user-events-dlt` | Messages `scheduling-service` could not process | same as source | `scheduling-service` |
 | `appointment-events-dlt` | Messages `notification-service` could not process | same as source | `notification-service` |
 | `appointment-events-billing-dlt` | Messages `billing-service` could not process | same as source | `billing-service` |
 | `billing-events-dlt` | Payment events `notification-service` could not process | same as source | `notification-service` |
+| `billing-events-scheduling-dlt` | Payment events `scheduling-service` could not process | same as source | `scheduling-service` |
 
 All topics have 3 partitions. Automatic topic creation is disabled in Kafka: otherwise a consumer that starts first would create the topic with a single partition and miss events.
 
@@ -106,16 +108,27 @@ A message that fails is retried 3 times, 1 second apart. If it still fails, it i
 
 A job in `scheduling-service` runs every minute and emits `AppointmentReminderDue` once for each booked appointment starting within the next 24 hours. Rescheduling resets the reminder, so the new time gets its own.
 
-### Completion and billing
+### Payment saga: pay when booking, compensate when it fails
 
-A job in `scheduling-service` runs every minute and marks booked appointments whose end time has passed as `COMPLETED`, emitting `AppointmentCompleted`. Bookings and reschedules in the past are rejected, so an appointment can't be completed (and billed) the moment it is created, and a completed appointment can't be cancelled.
+Booking and paying happen in two services with two databases, so they can't share a transaction. They form a **saga** (choreography: each service reacts to the other's events, no central coordinator):
 
-`billing-service` turns each `AppointmentCompleted` into an invoice:
+```
+AppointmentBooked ──▶ billing charges ──▶ PaymentSucceeded              done
+                                      └─▶ PaymentFailed ──▶ scheduling cancels the appointment   (compensation)
+AppointmentCancelled ──▶ billing refunds a paid invoice ──▶ PaymentRefunded
+```
 
-- **Price**: proportional to the duration, at `billing.price-per-hour-cents` (default 5000 = 50.00 USD per hour), rounded down to whole cents. Money is stored as integer cents to avoid floating point errors.
-- **Charged once**: `invoice.appointment_id` is unique, so a redelivered event can't create a second invoice. The appointment id is also passed to the payment gateway as an idempotency key, the way real providers prevent double charges on retries.
+- **Charge**: `billing-service` charges each `AppointmentBooked`. The price is proportional to the duration, at `billing.price-per-hour-cents` (default 5000 = 50.00 USD per hour), rounded down to whole cents and stored as integer cents to avoid floating point errors. Rescheduling keeps the price paid at booking.
+- **Compensation**: if the card is declined, `scheduling-service` cancels the appointment, which frees the slot and emits `AppointmentCancelled` (the client gets "Payment failed" and "Your appointment was cancelled"). Until then the appointment is `BOOKED` and holds the slot, usually for well under a second.
+- **Refund**: when a paid appointment is cancelled, `billing-service` refunds it and the invoice becomes `REFUNDED`. A cancellation after a failed payment has nothing to refund.
+- **Order**: all events of an appointment have its id as key, so billing always sees the booking before its cancellation.
+- **Once only**: `invoice.appointment_id` is unique and an invoice is refunded only while `PAID`, so redelivered events can't charge or refund twice. The appointment id (charge) and invoice id (refund) are passed to the payment gateway as idempotency keys, the way real providers prevent double charges on retries.
 - **Simulated payments**: `PaymentGateway` accepts every card except for clients whose email starts with `declined`, so a failed payment is easy to try out.
-- The invoice and its `PaymentSucceeded` / `PaymentFailed` event are saved in one transaction (outbox), and `notification-service` emails the client.
+- Every invoice change and its payment event are saved in one transaction (outbox), and `notification-service` emails the client.
+
+### Completion
+
+A job in `scheduling-service` runs every minute and marks booked appointments whose end time has passed as `COMPLETED`, emitting `AppointmentCompleted`. Bookings and reschedules in the past are rejected, and a completed appointment can't be cancelled (or refunded).
 
 ### Running several instances
 
@@ -158,14 +171,15 @@ scheduling-service         appointment-events send
 notification-service         appointment-events process      (the email is sent here)
 ```
 
-Billing also shows up as one trace, through two outboxes (scheduling, then billing):
+The payment is part of the same trace, through a second outbox (billing's):
 
 ```
-scheduling-service     outbox publish appointment-events   (AppointmentCompleted)
-notification-service     appointment-events process        (ignores it: no email for this type)
+scheduling-service     outbox publish appointment-events   (AppointmentBooked)
+notification-service     appointment-events process        (confirmation email)
 billing-service          appointment-events process        (invoice + charge)
 billing-service            outbox publish billing-events
 notification-service         billing-events process        (payment email)
+scheduling-service           billing-events process        (cancels the appointment if the payment failed)
 ```
 
 Scheduled jobs are not traced (`management.observations.enable.tasks.scheduled.execution: false`): the outbox relay polls every 500 ms, and tracing each poll would bury the useful traces. Traces of events created by a job start at "outbox publish".
@@ -209,6 +223,7 @@ Logs include `[traceId-spanId]`, so you can go from a trace in Jaeger to the log
 - [x] Simulated payment gateway with idempotency key; `PaymentSucceeded` / `PaymentFailed` events
 - [x] Payment emails from `notification-service`
 - [x] `/invoices` API through the gateway
+- [x] Later: payment moved to booking time, with a saga (cancel on failed payment, refund on cancellation)
 
 ## Getting started
 
@@ -349,7 +364,7 @@ curl -X POST http://localhost:8080/appointments/<id>/reschedule \
 }
 ```
 
-`status` is `PAID` or `PAYMENT_FAILED`. To try a failed payment, register a client whose email starts with `declined`.
+`status` is `PAID`, `PAYMENT_FAILED` (the appointment was cancelled) or `REFUNDED` (the client cancelled a paid appointment). To try a failed payment, register a client whose email starts with `declined`.
 
 ### Emails
 
@@ -362,7 +377,8 @@ Every change sends an email to the client (visible in Mailpit):
 | `AppointmentCancelled` | Your appointment was cancelled |
 | `AppointmentReminderDue` | Reminder: your appointment is coming up |
 | `PaymentSucceeded` | Payment received |
-| `PaymentFailed` | Payment failed |
+| `PaymentFailed` | Payment failed (the appointment is cancelled) |
+| `PaymentRefunded` | Refund issued |
 
 ## Project structure
 

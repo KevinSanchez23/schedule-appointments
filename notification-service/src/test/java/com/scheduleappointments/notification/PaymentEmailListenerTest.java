@@ -27,11 +27,19 @@ class PaymentEmailListenerTest {
     }
 
     @Test
-    void failedPaymentAsksToUpdateThePaymentMethod() {
+    void failedPaymentSaysTheAppointmentWasCancelled() {
         SimpleMailMessage email = PaymentEmailListener.toEmail(event("PaymentFailed", 5000));
 
         assertEquals("Payment failed", email.getSubject());
-        assertTrue(email.getText().contains("could not charge 50.00 USD"));
+        assertTrue(email.getText().contains("could not charge 50.00 USD, so your appointment was cancelled"));
+    }
+
+    @Test
+    void refundShowsTheAmountGivenBack() {
+        SimpleMailMessage email = PaymentEmailListener.toEmail(event("PaymentRefunded", 7500));
+
+        assertEquals("Refund issued", email.getSubject());
+        assertTrue(email.getText().contains("we refunded 75.00 USD"));
     }
 
     @Test

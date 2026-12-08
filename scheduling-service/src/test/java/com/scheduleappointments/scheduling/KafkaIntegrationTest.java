@@ -57,12 +57,17 @@ class KafkaIntegrationTest {
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
     }
 
-    /** In production user-service creates user-events; here there is no user-service, so the test does. */
+    /** In production user-service and billing-service create these; here they don't run, so the test does. */
     @TestConfiguration
-    static class UserEventsTopic {
+    static class OtherServicesTopics {
         @Bean
         NewTopic userEventsTopic() {
             return TopicBuilder.name(KafkaConfig.USER_EVENTS).partitions(3).replicas(1).build();
+        }
+
+        @Bean
+        NewTopic billingEventsTopic() {
+            return TopicBuilder.name(KafkaConfig.BILLING_EVENTS).partitions(3).replicas(1).build();
         }
     }
 
@@ -105,6 +110,30 @@ class KafkaIntegrationTest {
                     .get(AppointmentEvent.TOPIC).partitions().size();
             assertEquals(3, partitions);
         }
+    }
+
+    @Test
+    void aFailedPaymentFromBillingCancelsTheAppointment() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        kafka.send(KafkaConfig.USER_EVENTS, professional.toString(), userRegistered(professional, "Pro", "PROFESSIONAL"));
+        kafka.send(KafkaConfig.USER_EVENTS, client.toString(), userRegistered(client, "Ana", "CLIENT"));
+        await().atMost(Duration.ofSeconds(30)).until(() -> users.existsById(professional) && users.existsById(client));
+
+        Instant t = Instant.parse("2027-06-02T10:00:00Z");
+        Appointment booked = controller.book(as(client),
+                new AppointmentController.BookRequest(professional, t, t.plusSeconds(3600)));
+
+        // what billing-service publishes when the card is declined
+        UUID invoice = UUID.randomUUID();
+        kafka.send(KafkaConfig.BILLING_EVENTS, invoice.toString(), """
+                {"eventId":"%s","type":"PaymentFailed","invoiceId":"%s","appointmentId":"%s","clientId":"%s",
+                 "clientName":"Ana","clientEmail":"ana@example.com","amountCents":5000,"currency":"USD"}"""
+                .formatted(UUID.randomUUID(), invoice, booked.getId(), client));
+
+        ConsumerRecord<String, String> cancelled = awaitRecord(AppointmentEvent.TOPIC,
+                r -> booked.getId().toString().equals(r.key()) && r.value().contains("\"type\":\"AppointmentCancelled\""));
+        assertNotNull(cancelled);
     }
 
     @Test
