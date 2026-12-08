@@ -1,0 +1,167 @@
+# Schedule Appointments
+
+An appointment booking platform (think barbershop, clinic or sports courts) built as **event-driven microservices** with Java 21, PostgreSQL and Kafka, all running in Docker.
+
+Clients book appointments with professionals. The core problem the system solves is **never allowing two overlapping bookings for the same professional**, even under concurrent requests.
+
+## Tech stack
+
+- **Java 21** + **Spring Boot 4**
+- **Gradle** (multi-project build, wrapper included)
+- **PostgreSQL** — one database per service, migrations with **Flyway**
+- **Apache Kafka** (KRaft mode, no Zookeeper) for events between services
+- **Docker / Docker Compose** to run everything locally
+- **Testcontainers** for integration tests against real infrastructure
+
+## Architecture
+
+```
+HTTP ──▶ user-service ─────── user-events ──────────┐
+                                                    ▼
+HTTP ──▶ scheduling-service ── appointment-events ─▶ Kafka ──▶ notification-service ──▶ Email
+               │                                      │
+               ▼                                      └──────▶ scheduling-service
+          PostgreSQL                                           (local copy of users)
+   (no overlapping slots)
+```
+
+| Service | Responsibility | Database | Status |
+|---|---|---|---|
+| `scheduling-service` | Book, cancel, reschedule and list appointments | `scheduling` | ✅ Phase 1 |
+| `notification-service` | Consumes appointment events and sends emails (confirmations, reminders) | `notifications` | Phase 2 |
+| `user-service` | Registers clients and professionals | `users` | Phase 3 |
+| `billing-service` | Charges for completed appointments | `billing` | Phase 5 |
+
+### Kafka topics
+
+| Topic | Events | Key |
+|---|---|---|
+| `appointment-events` | `AppointmentBooked`, `AppointmentCancelled`, `AppointmentRescheduled` | `appointmentId` (keeps events of one appointment in order) |
+| `user-events` | `UserRegistered` | `userId` |
+
+Services do not call each other over HTTP. For example, `scheduling-service` keeps its own local copy of users built from `UserRegistered` events.
+
+### Preventing double booking
+
+Instead of locks in Java, PostgreSQL enforces the rule with an exclusion constraint:
+
+```sql
+EXCLUDE USING gist (
+    professional_id WITH =,
+    tstzrange(starts_at, ends_at) WITH &&
+) WHERE (status = 'BOOKED')
+```
+
+If two bookings for the same professional overlap, the second insert fails and the API returns `409 Conflict`. Back-to-back slots (10:00–11:00 and 11:00–12:00) are allowed, and cancelled appointments free their slot.
+
+## Roadmap
+
+### ✅ Phase 1 — Scheduling core
+- [x] Gradle multi-project with `scheduling-service`
+- [x] Book, cancel and list appointments (REST)
+- [x] Overlap protection with a PostgreSQL exclusion constraint
+- [x] Integration test with Testcontainers
+- [x] Docker Compose with PostgreSQL
+
+### Phase 2 — Events and notifications
+- [ ] Kafka (KRaft) in Docker Compose
+- [ ] `scheduling-service` publishes `AppointmentBooked` / `AppointmentCancelled`
+- [ ] `notification-service` consumes them and sends emails
+- [ ] Mailpit (fake SMTP server with a web UI) to inspect sent emails
+
+### Phase 3 — Users
+- [ ] `user-service` to register clients and professionals
+- [ ] `UserRegistered` event
+- [ ] `scheduling-service` keeps a local copy of users and validates bookings against it
+- [ ] Emails go to the client's real address
+
+### Phase 4 — Reliability and production readiness
+- [ ] Reminders 24 hours before each appointment
+- [ ] Reschedule endpoint + `AppointmentRescheduled` event
+- [ ] **Transactional Outbox** so events are never lost if Kafka is down
+- [ ] Idempotent consumers (no duplicate emails on redelivery)
+- [ ] Dead letter topic for messages that keep failing
+- [ ] API Gateway (Spring Cloud Gateway) as a single entry point
+- [ ] Observability: health checks, metrics and tracing
+
+### Phase 5 — Billing
+- [ ] `billing-service` charges for completed appointments (simulated payments)
+
+## Getting started
+
+### Requirements
+- Docker Desktop
+- JDK 21 (only to run tests or the services outside Docker)
+
+### Run everything
+
+```bash
+docker compose up -d --build
+```
+
+`scheduling-service` is available at http://localhost:8081.
+
+### Run tests
+
+Tests start their own PostgreSQL container, so Docker must be running.
+
+```bash
+./gradlew test
+```
+
+On Windows PowerShell, point `JAVA_HOME` to a JDK 21 first if it is not your default:
+
+```powershell
+$env:JAVA_HOME="$HOME\.jdks\corretto-21.0.13.1"; .\gradlew test
+```
+
+### Stop
+
+```bash
+docker compose down        # keep data
+docker compose down -v     # also delete the database volume
+```
+
+## API (scheduling-service)
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/appointments` | Book an appointment |
+| `POST` | `/appointments/{id}/cancel` | Cancel an appointment |
+| `GET` | `/appointments?professionalId={id}` | List a professional's appointments |
+
+Example:
+
+```bash
+curl -X POST http://localhost:8081/appointments \
+  -H "Content-Type: application/json" \
+  -d '{
+        "professionalId": "00000000-0000-0000-0000-000000000001",
+        "clientId": "00000000-0000-0000-0000-000000000002",
+        "startsAt": "2027-01-10T10:00:00Z",
+        "endsAt": "2027-01-10T11:00:00Z"
+      }'
+```
+
+| Response | When |
+|---|---|
+| `201 Created` | Appointment booked |
+| `400 Bad Request` | Missing fields or `endsAt` is not after `startsAt` |
+| `404 Not Found` | Cancelling an appointment that does not exist |
+| `409 Conflict` | The professional already has an appointment in that time slot |
+
+## Project structure
+
+```
+schedule-appointments/
+├── docker-compose.yml
+├── settings.gradle            # lists every service
+├── gradlew / gradle/          # Gradle wrapper
+└── scheduling-service/
+    ├── Dockerfile
+    ├── build.gradle
+    └── src/
+        ├── main/java/com/scheduleappointments/scheduling/
+        ├── main/resources/db/migration/   # Flyway migrations
+        └── test/java/...                  # Testcontainers tests
+```
