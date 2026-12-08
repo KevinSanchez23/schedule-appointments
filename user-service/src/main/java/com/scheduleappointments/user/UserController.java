@@ -8,6 +8,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,15 +30,19 @@ public class UserController {
     // sizes match the DB columns, so too-long values are a 400 instead of a misleading 409
     public record RegisterRequest(@NotBlank @Size(max = 100) String name,
                                   @NotBlank @Email @Size(max = 254) String email,
-                                  @NotNull User.Role role) {
+                                  @NotNull User.Role role,
+                                  // bcrypt only uses the first 72 bytes
+                                  @NotBlank @Size(min = 8, max = 72) String password) {
     }
 
     private final UserRepository repository;
     private final Outbox outbox;
+    private final PasswordEncoder passwordEncoder;
 
-    public UserController(UserRepository repository, Outbox outbox) {
+    public UserController(UserRepository repository, Outbox outbox, PasswordEncoder passwordEncoder) {
         this.repository = repository;
         this.outbox = outbox;
+        this.passwordEncoder = passwordEncoder;
     }
 
     // The user and its event are saved in one transaction (outbox): both happen or neither does
@@ -46,7 +51,7 @@ public class UserController {
     @Transactional
     public User register(@Valid @RequestBody RegisterRequest req) {
         String email = req.email().toLowerCase(Locale.ROOT); // so Ana@x.com and ana@x.com are the same user
-        User saved = repository.saveAndFlush(new User(req.name().trim(), email, req.role()));
+        User saved = repository.saveAndFlush(new User(req.name().trim(), email, req.role(), passwordEncoder.encode(req.password())));
         outbox.add(UserEvent.TOPIC, saved.getId().toString(), UserEvent.registered(saved));
         return saved;
     }

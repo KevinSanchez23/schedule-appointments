@@ -12,6 +12,12 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # user-service's public keys; fetched on the first request and cached
+          jwk-set-uri: ${JWKS_URL:http://localhost:8082/.well-known/jwks.json}
   kafka:
     # Messages are JSON strings: the outbox stores them serialized, and KafkaConfig converts them on read
     bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}

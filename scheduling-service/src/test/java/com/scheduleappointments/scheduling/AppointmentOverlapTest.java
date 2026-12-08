@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
@@ -81,18 +82,19 @@ class AppointmentOverlapTest {
         UUID professional = UUID.randomUUID();
         UUID client = UUID.randomUUID();
         Instant t = Instant.parse("2027-03-01T09:00:00Z");
-        var request = new AppointmentController.BookRequest(professional, client, t, t.plusSeconds(1800));
+        var request = new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800));
 
         // nobody registered yet
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(request)).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(as(client), request)).getStatusCode());
 
         registerUsers(professional, client);
 
         // roles swapped: the client is not a professional
-        var swapped = new AppointmentController.BookRequest(client, professional, t, t.plusSeconds(1800));
-        assertThrows(ResponseStatusException.class, () -> controller.book(swapped));
+        var swapped = new AppointmentController.BookRequest(client, t, t.plusSeconds(1800));
+        assertThrows(ResponseStatusException.class, () -> controller.book(as(professional), swapped));
 
-        Appointment booked = controller.book(request);
+        Appointment booked = controller.book(as(client), request);
+        assertEquals(client, booked.getClientId()); // taken from the token
         List<String> events = eventsFor(booked);
         assertEquals(1, events.size());
         assertTrue(events.getFirst().contains("\"type\":\"AppointmentBooked\""));
@@ -107,18 +109,18 @@ class AppointmentOverlapTest {
         // within the next 24 hours, so reminders apply
         Instant base = Instant.now().plus(Duration.ofHours(2)).truncatedTo(ChronoUnit.HOURS);
 
-        Appointment a = controller.book(new AppointmentController.BookRequest(professional, client, base, base.plusSeconds(3600)));
-        Appointment b = controller.book(new AppointmentController.BookRequest(professional, client, base.plusSeconds(7200), base.plusSeconds(10800)));
+        Appointment a = controller.book(as(client), new AppointmentController.BookRequest(professional, base, base.plusSeconds(3600)));
+        Appointment b = controller.book(as(client), new AppointmentController.BookRequest(professional, base.plusSeconds(7200), base.plusSeconds(10800)));
 
         // moving b onto a's slot is an overlap
-        assertThrows(DataIntegrityViolationException.class, () -> controller.reschedule(b.getId(),
+        assertThrows(DataIntegrityViolationException.class, () -> controller.reschedule(as(client), b.getId(),
                 new AppointmentController.RescheduleRequest(base.plusSeconds(1800), base.plusSeconds(5400))));
-        controller.reschedule(b.getId(), new AppointmentController.RescheduleRequest(base.plusSeconds(10800), base.plusSeconds(14400)));
+        controller.reschedule(as(client), b.getId(), new AppointmentController.RescheduleRequest(base.plusSeconds(10800), base.plusSeconds(14400)));
 
         // cancelling twice sends one cancellation; a cancelled appointment can't be rescheduled
-        controller.cancel(a.getId());
-        controller.cancel(a.getId());
-        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.reschedule(a.getId(),
+        controller.cancel(as(client), a.getId());
+        controller.cancel(as(professional), a.getId()); // the professional may cancel too
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.reschedule(as(client), a.getId(),
                 new AppointmentController.RescheduleRequest(base, base.plusSeconds(60)))).getStatusCode());
 
         // only b is still booked: one reminder, and running the job again doesn't repeat it
@@ -137,8 +139,8 @@ class AppointmentOverlapTest {
         Instant past = Instant.now().minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MINUTES);
 
         // the API refuses times in the past, so create the finished appointment directly
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(
-                new AppointmentController.BookRequest(professional, client, past, past.plusSeconds(3600)))).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class, () -> controller.book(as(client),
+                new AppointmentController.BookRequest(professional, past, past.plusSeconds(3600)))).getStatusCode());
         Appointment finished = repository.saveAndFlush(new Appointment(professional, client, past, past.plusSeconds(3600)));
 
         completionJob.completeFinishedAppointments();
@@ -148,7 +150,28 @@ class AppointmentOverlapTest {
         assertEquals(List.of("AppointmentCompleted"), typesOf(finished));
         assertTrue(eventsFor(finished).getFirst().contains("\"clientEmail\":\"ana@example.com\""));
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
-                () -> controller.cancel(finished.getId())).getStatusCode());
+                () -> controller.cancel(as(client), finished.getId())).getStatusCode());
+    }
+
+    @Test
+    void onlyTheClientAndTheProfessionalCanChangeAnAppointment() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        Instant t = Instant.parse("2027-05-01T09:00:00Z");
+        Appointment booked = controller.book(as(client), new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800)));
+
+        Jwt stranger = as(UUID.randomUUID());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> controller.cancel(stranger, booked.getId())).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class, () -> controller.reschedule(stranger,
+                booked.getId(), new AppointmentController.RescheduleRequest(t.plusSeconds(3600), t.plusSeconds(5400)))).getStatusCode());
+        assertEquals(Appointment.Status.BOOKED, repository.findById(booked.getId()).orElseThrow().getStatus());
+    }
+
+    // What Spring Security passes to the controller after validating a real token
+    private static Jwt as(UUID userId) {
+        return Jwt.withTokenValue("test").header("alg", "RS256").subject(userId.toString()).build();
     }
 
     private void registerUsers(UUID professional, UUID client) {

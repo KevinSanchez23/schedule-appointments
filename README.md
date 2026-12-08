@@ -13,6 +13,7 @@ Clients book appointments with professionals. The core problem the system solves
 - **PostgreSQL** — one database per service, migrations with **Flyway**
 - **Apache Kafka** (KRaft mode, no Zookeeper) for events between services
 - **Spring Cloud Gateway** as the single entry point
+- **Spring Security** — JWT (RS256) issued by `user-service`, checked by every service
 - **Spring Boot Actuator** + **Micrometer** for health checks and Prometheus metrics
 - **OpenTelemetry** + **Jaeger** for distributed tracing across HTTP and Kafka
 - **Docker / Docker Compose** to run everything locally
@@ -121,6 +122,21 @@ Every service can run more than one instance, but the scheduled jobs (the outbox
 Each run first takes a **Postgres advisory lock** with the job's name (`JobLock`, `pg_try_advisory_xact_lock`). The instance that gets it does the work; the others skip that run without waiting. The lock belongs to the run's transaction, so it is released on commit, rollback or crash, and another instance takes over on the next run.
 
 The relay could split the rows between instances instead (`FOR UPDATE SKIP LOCKED`), which is faster, but then two instances could send `AppointmentBooked` and `AppointmentCancelled` of the same appointment in the wrong order. One relay at a time keeps the order.
+
+### Authentication with JWT
+
+`user-service` is the token issuer: `POST /auth/login` checks the password (stored as a bcrypt hash) and returns a JWT signed with its RSA private key. The token says who the caller is (`sub` = user id) and their `role`, and expires after one hour.
+
+`scheduling-service` and `billing-service` check each token **on their own**, with the public key that `user-service` publishes at `/.well-known/jwks.json` (fetched once and cached). They never call `user-service` per request, so it isn't a bottleneck, and a token can't be forged without the private key.
+
+```
+POST /auth/login ──▶ user-service ──▶ JWT (signed with the private key)
+GET /invoices + Authorization: Bearer <JWT> ──▶ billing-service checks the signature with the public key (JWKS)
+```
+
+The caller's id always comes from the token, never from the request body: a client books in their own name, only the client or the professional of an appointment can change it (`403` otherwise), and a client only sees their own invoices (someone else's is a `404`, so ids can't be probed).
+
+The gateway only forwards the `Authorization` header: each service protects itself, so nothing is open if a service is reached without going through the gateway. A development key is committed in `user-service/src/main/resources/jwt/` so the project runs out of the box; in production it comes from a secret (`JWT_PRIVATE_KEY=file:...`).
 
 ### Distributed tracing
 
@@ -240,27 +256,40 @@ Kafka has no volume, so `docker compose down` deletes its events. The databases 
 
 ## API
 
-All requests go through the gateway at `http://localhost:8080`.
+All requests go through the gateway at `http://localhost:8080`. Everything except registering and logging in needs the token from `/auth/login`:
+
+```bash
+-H "Authorization: Bearer <accessToken>"
+```
+
+Without a valid token the answer is `401 Unauthorized`.
 
 ### Users
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/users` | Register a client or professional |
+| `POST` | `/users` | Register a client or professional (public) |
+| `POST` | `/auth/login` | Log in and get a token (public) |
 | `GET` | `/users/{id}` | Get a user |
 
 ```bash
 curl -X POST http://localhost:8080/users \
   -H "Content-Type: application/json" \
-  -d '{"name": "Ana", "email": "ana@example.com", "role": "CLIENT"}'
+  -d '{"name": "Ana", "email": "ana@example.com", "role": "CLIENT", "password": "ana-password"}'
+
+curl -X POST http://localhost:8080/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "ana@example.com", "password": "ana-password"}'
+# {"accessToken": "eyJraWQi...", "tokenType": "Bearer", "expiresIn": 3600}
 ```
 
-`role` is `CLIENT` or `PROFESSIONAL`. Emails are stored in lowercase and must be unique.
+`role` is `CLIENT` or `PROFESSIONAL`. Emails are stored in lowercase and must be unique. Passwords need 8 to 72 characters.
 
 | Response | When |
 |---|---|
 | `201 Created` | User registered |
-| `400 Bad Request` | Missing or invalid name, email or role |
+| `400 Bad Request` | Missing or invalid name, email, role or password |
+| `401 Unauthorized` | Wrong email or password (the same answer for both) |
 | `404 Not Found` | `GET` of a user that does not exist |
 | `409 Conflict` | A user with that email already exists |
 
@@ -268,22 +297,23 @@ curl -X POST http://localhost:8080/users \
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/appointments` | Book an appointment |
+| `POST` | `/appointments` | Book an appointment as the logged-in client |
 | `POST` | `/appointments/{id}/reschedule` | Move an appointment to a new time |
 | `POST` | `/appointments/{id}/cancel` | Cancel an appointment (cancelling twice is a no-op) |
 | `GET` | `/appointments?professionalId={id}` | List a professional's appointments |
 
 ```bash
 curl -X POST http://localhost:8080/appointments \
+  -H "Authorization: Bearer <client's accessToken>" \
   -H "Content-Type: application/json" \
   -d '{
         "professionalId": "<id of a PROFESSIONAL>",
-        "clientId": "<id of a CLIENT>",
         "startsAt": "2027-01-10T10:00:00Z",
         "endsAt": "2027-01-10T11:00:00Z"
       }'
 
 curl -X POST http://localhost:8080/appointments/<id>/reschedule \
+  -H "Authorization: Bearer <accessToken>" \
   -H "Content-Type: application/json" \
   -d '{"startsAt": "2027-01-10T12:00:00Z", "endsAt": "2027-01-10T13:00:00Z"}'
 ```
@@ -291,7 +321,8 @@ curl -X POST http://localhost:8080/appointments/<id>/reschedule \
 | Response | When |
 |---|---|
 | `200 OK` / `201 Created` | Done |
-| `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, `startsAt` is in the past, or unknown professional/client |
+| `400 Bad Request` | Missing fields, `endsAt` is not after `startsAt`, `startsAt` is in the past, unknown professional, or the caller is not a client |
+| `403 Forbidden` | Rescheduling or cancelling an appointment that isn't yours (as its client or professional) |
 | `404 Not Found` | The appointment does not exist |
 | `409 Conflict` | The professional already has an appointment in that time slot, rescheduling an appointment that isn't booked, or cancelling a completed one |
 
@@ -299,8 +330,8 @@ curl -X POST http://localhost:8080/appointments/<id>/reschedule \
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/invoices?clientId={id}` | A client's invoices, newest first |
-| `GET` | `/invoices/{id}` | Get an invoice |
+| `GET` | `/invoices` | The logged-in client's invoices, newest first |
+| `GET` | `/invoices/{id}` | Get one of your invoices (someone else's is a `404`) |
 
 ```json
 {

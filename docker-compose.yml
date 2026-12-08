@@ -106,6 +106,7 @@ services:
     environment:
       OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       DB_URL: jdbc:postgresql://postgres:5432/scheduling
+      JWKS_URL: http://user-service:8082/.well-known/jwks.json # public keys to check JWTs
       DB_USER: scheduler
       DB_PASSWORD: scheduler
       KAFKA_SERVERS: kafka:29092
@@ -166,6 +167,7 @@ services:
     environment:
       OTLP_TRACES_URL: http://jaeger:4318/v1/traces
       DB_URL: jdbc:postgresql://billing-db:5432/billing
+      JWKS_URL: http://user-service:8082/.well-known/jwks.json # public keys to check JWTs
       DB_USER: billing
       DB_PASSWORD: billing
       KAFKA_SERVERS: kafka:29092

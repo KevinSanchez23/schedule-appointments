@@ -5,6 +5,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,8 +27,8 @@ import java.util.UUID;
 @RequestMapping("/appointments")
 public class AppointmentController {
 
-    public record BookRequest(@NotNull UUID professionalId, @NotNull UUID clientId,
-                              @NotNull Instant startsAt, @NotNull Instant endsAt) {
+    // no clientId: the client is whoever is logged in, so nobody can book in someone else's name
+    public record BookRequest(@NotNull UUID professionalId, @NotNull Instant startsAt, @NotNull Instant endsAt) {
     }
 
     public record RescheduleRequest(@NotNull Instant startsAt, @NotNull Instant endsAt) {
@@ -46,20 +48,20 @@ public class AppointmentController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
-    public Appointment book(@Valid @RequestBody BookRequest req) {
+    public Appointment book(@AuthenticationPrincipal Jwt caller, @Valid @RequestBody BookRequest req) {
         requireValidRange(req.startsAt(), req.endsAt());
         requireUser(req.professionalId(), "PROFESSIONAL");
-        KnownUser client = requireUser(req.clientId(), "CLIENT");
+        KnownUser client = requireUser(callerId(caller), "CLIENT");
         // saveAndFlush so the DB exclusion constraint fires here and becomes a 409
-        Appointment saved = repository.saveAndFlush(new Appointment(req.professionalId(), req.clientId(), req.startsAt(), req.endsAt()));
+        Appointment saved = repository.saveAndFlush(new Appointment(req.professionalId(), client.getId(), req.startsAt(), req.endsAt()));
         publish(AppointmentEvent.BOOKED, saved, client);
         return saved;
     }
 
     @PostMapping("/{id}/cancel")
     @Transactional
-    public Appointment cancel(@PathVariable UUID id) {
-        Appointment appointment = find(id);
+    public Appointment cancel(@AuthenticationPrincipal Jwt caller, @PathVariable UUID id) {
+        Appointment appointment = findOwn(id, caller);
         if (appointment.getStatus() == Appointment.Status.CANCELLED) {
             return appointment; // already cancelled: no second email
         }
@@ -73,9 +75,9 @@ public class AppointmentController {
 
     @PostMapping("/{id}/reschedule")
     @Transactional
-    public Appointment reschedule(@PathVariable UUID id, @Valid @RequestBody RescheduleRequest req) {
+    public Appointment reschedule(@AuthenticationPrincipal Jwt caller, @PathVariable UUID id, @Valid @RequestBody RescheduleRequest req) {
         requireValidRange(req.startsAt(), req.endsAt());
-        Appointment appointment = find(id);
+        Appointment appointment = findOwn(id, caller);
         if (appointment.getStatus() != Appointment.Status.BOOKED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Only booked appointments can be rescheduled");
         }
@@ -96,8 +98,18 @@ public class AppointmentController {
         return "That time slot is already booked for this professional";
     }
 
-    private Appointment find(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    // Only the appointment's client or professional may change it
+    private Appointment findOwn(UUID id, Jwt caller) {
+        Appointment appointment = repository.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        UUID me = callerId(caller);
+        if (!me.equals(appointment.getClientId()) && !me.equals(appointment.getProfessionalId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not your appointment");
+        }
+        return appointment;
+    }
+
+    private static UUID callerId(Jwt caller) {
+        return UUID.fromString(caller.getSubject());
     }
 
     private static void requireValidRange(Instant startsAt, Instant endsAt) {
