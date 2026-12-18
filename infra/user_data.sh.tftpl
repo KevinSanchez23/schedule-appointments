@@ -1,0 +1,21 @@
+#!/bin/bash
+# First boot of the EC2 host (Amazon Linux 2023): install Docker, clone the repo, start the stack.
+set -euxo pipefail
+
+dnf install -y docker git
+# shortcut: always the newest Compose release (not in the AL2023 repos), pin a version if a release ever breaks it
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+  https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+systemctl enable --now docker
+
+cat > /etc/schedule-appointments.conf <<EOF
+REGION=${region}
+REGISTRY=${registry}
+PARAM_PREFIX=${param_prefix}
+EOF
+
+git clone ${repo_url} /opt/app
+# Before CI's first push the ECR repositories are empty: the first deploy from CI starts the stack then
+bash /opt/app/deploy/up.sh latest || echo "No images yet: push to main to deploy"

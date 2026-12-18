@@ -211,6 +211,63 @@ Scheduled jobs are not traced: the relay polls every 500 ms, and a trace per pol
 
 Latency percentiles come from histogram buckets, so they can be combined across instances, unlike percentiles computed inside each service.
 
+## Deployment (AWS)
+
+```
+GitHub push to main ──► CI: tests ──► build 5 images ──► ECR
+                                            │
+                                            └─► SSM Run Command ──► EC2 (t3.large): git pull + docker compose up
+Client ──HTTPS──► CloudFront ──HTTP──► EC2:80 (api-gateway) ──► services, Kafka, Postgres (Docker network)
+```
+
+| Piece | Where | Why |
+|---|---|---|
+| Infrastructure | [`infra/main.tf`](infra/main.tf) (Terraform) | One EC2 host running [`deploy/compose.prod.yml`](deploy/compose.prod.yml): the whole stack for ~$65/month instead of ~$250 for Fargate + RDS + MSK |
+| HTTPS | CloudFront with its default certificate | TLS without buying a domain; the security group only lets CloudFront's IP ranges reach port 80 |
+| Secrets | SSM Parameter Store (SecureString) | Terraform generates the database passwords and a new JWT signing key; the dev key in the repo is never used in production |
+| CI access to AWS | GitHub OIDC role, `main` branch only | No AWS keys stored in GitHub; credentials last one job |
+| Deploys | `aws ssm send-command` runs [`deploy/up.sh`](deploy/up.sh) on the host | No SSH port open, no SSH keys; every deploy is logged in AWS |
+| Admin access | SSM Session Manager | Grafana, Jaeger and Mailpit listen on the host's localhost only |
+
+### First deploy
+
+You need an AWS account, the [AWS CLI](https://aws.amazon.com/cli/) and [Terraform](https://developer.hashicorp.com/terraform/install).
+
+```bash
+aws login                      # or any other way to get credentials
+cd infra
+terraform init
+terraform apply                # ~5 minutes, CloudFront takes the longest
+terraform output               # url, AWS_ROLE_ARN, AWS_REGION, INSTANCE_ID
+```
+
+Set the last three outputs as repository variables (Settings → Secrets and variables → Actions → Variables), or with the GitHub CLI:
+
+```bash
+for v in AWS_ROLE_ARN AWS_REGION INSTANCE_ID; do gh variable set $v --body "$(terraform output -raw $v)"; done
+```
+
+Then push to `main` (or re-run the last CI run). CI tests, pushes the images and deploys; the API is at the `url` output. If the account already has GitHub's OIDC provider, add `-var create_github_oidc_provider=false`.
+
+### Operate
+
+```bash
+# Shell on the host (needs the Session Manager plugin for the AWS CLI)
+aws ssm start-session --target <INSTANCE_ID>
+
+# Grafana on http://localhost:3000 (use 16686 for Jaeger, 8025 for Mailpit)
+aws ssm start-session --target <INSTANCE_ID> --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["3000"],"localPortNumber":["3000"]}'
+
+# Logs, on the host
+cd /opt/app/deploy && sudo docker compose -f compose.prod.yml logs -f api-gateway
+
+# Stop paying: removes everything, including the databases
+terraform destroy
+```
+
+Limits of this setup: one host, so no high availability, and a reboot or replacement means a few minutes of downtime. Postgres data lives on the host's disk, so there are no managed backups. Kafka's topics are not persisted (the outbox tables are). The Terraform state is local and holds the generated passwords: keep it private.
+
 ## API
 
 All requests go through the gateway at `http://localhost:8080`. Everything except registering and logging in needs the token from `/auth/login`, otherwise the answer is `401 Unauthorized`:
