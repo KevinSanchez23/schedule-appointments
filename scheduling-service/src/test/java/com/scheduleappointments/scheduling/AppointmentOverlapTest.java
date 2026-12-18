@@ -207,13 +207,40 @@ class AppointmentOverlapTest {
                     t.plus(Duration.ofHours(hour)), t.plus(Duration.ofHours(hour)).plusSeconds(1800)));
         }
 
-        var first = controller.byProfessional(professional, 0, 2);
-        var second = controller.byProfessional(professional, 1, 2);
+        var first = controller.byProfessional(professional, null, 0, 2);
+        var second = controller.byProfessional(professional, null, 1, 2);
 
         assertEquals(List.of(t, t.plusSeconds(3600)), first.getContent().stream().map(Appointment::getStartsAt).toList());
         assertEquals(List.of(t.plusSeconds(7200)), second.getContent().stream().map(Appointment::getStartsAt).toList());
         assertEquals(3, first.getMetadata().totalElements());
         assertEquals(2, first.getMetadata().totalPages());
+
+        // from skips earlier appointments
+        assertEquals(List.of(t.plusSeconds(3600), t.plusSeconds(7200)), controller.byProfessional(professional, t.plusSeconds(3600), 0, 20)
+                .getContent().stream().map(Appointment::getStartsAt).toList());
+    }
+
+    @Test
+    void mineListsTheCallersAppointmentsAsClientOrProfessional() {
+        UUID professional = UUID.randomUUID();
+        UUID client = UUID.randomUUID();
+        registerUsers(professional, client);
+        Instant t = Instant.parse("2027-09-01T09:00:00Z");
+        Appointment early = controller.book(as(client), new AppointmentController.BookRequest(professional, t, t.plusSeconds(1800)));
+        Appointment late = controller.book(as(client), new AppointmentController.BookRequest(professional, t.plusSeconds(3600), t.plusSeconds(5400)));
+        // someone else's appointment with another professional
+        UUID otherPro = UUID.randomUUID();
+        UUID otherClient = UUID.randomUUID();
+        registerUsers(otherPro, otherClient);
+        controller.book(as(otherClient), new AppointmentController.BookRequest(otherPro, t, t.plusSeconds(1800)));
+
+        assertEquals(List.of(early.getId(), late.getId()), idsOf(controller.mine(as(client), null, 0, 20)));
+        assertEquals(List.of(early.getId(), late.getId()), idsOf(controller.mine(as(professional), null, 0, 20)));
+        assertEquals(List.of(late.getId()), idsOf(controller.mine(as(client), t.plusSeconds(60), 0, 20)));
+    }
+
+    private static List<UUID> idsOf(org.springframework.data.web.PagedModel<Appointment> page) {
+        return page.getContent().stream().map(Appointment::getId).toList();
     }
 
     private static PaymentEventListener.PaymentEvent paymentEvent(String type, Appointment a) {

@@ -1,0 +1,6 @@
+{
+  "/users": { "target": "http://localhost:8080" },
+  "/auth": { "target": "http://localhost:8080" },
+  "/appointments": { "target": "http://localhost:8080" },
+  "/invoices": { "target": "http://localhost:8080" }
+}

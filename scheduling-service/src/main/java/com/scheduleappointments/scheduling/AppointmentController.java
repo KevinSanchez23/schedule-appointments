@@ -90,11 +90,23 @@ public class AppointmentController {
         return appointment;
     }
 
+    // from: skip older appointments, e.g. to show only a day's free slots (default: all)
     @GetMapping
     public PagedModel<Appointment> byProfessional(@RequestParam UUID professionalId,
+                                                  @RequestParam(required = false) Instant from,
                                                   @RequestParam(defaultValue = "0") @Min(0) int page,
                                                   @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        return new PagedModel<>(repository.findByProfessionalIdOrderByStartsAtAscIdAsc(professionalId, PageRequest.of(page, size)));
+        return new PagedModel<>(repository.findByProfessionalIdAndStartsAtGreaterThanEqualOrderByStartsAtAscIdAsc(
+                professionalId, from == null ? Instant.EPOCH : from, PageRequest.of(page, size)));
+    }
+
+    // The caller's own appointments, as client or as professional (a barber's agenda)
+    @GetMapping("/mine")
+    public PagedModel<Appointment> mine(@AuthenticationPrincipal Jwt caller,
+                                        @RequestParam(required = false) Instant from,
+                                        @RequestParam(defaultValue = "0") @Min(0) int page,
+                                        @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return new PagedModel<>(repository.findMine(callerId(caller), from == null ? Instant.EPOCH : from, PageRequest.of(page, size)));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

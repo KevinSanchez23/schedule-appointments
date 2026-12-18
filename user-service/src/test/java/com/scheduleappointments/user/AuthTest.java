@@ -12,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:tc:postgresql:17:///users",
@@ -42,6 +43,16 @@ class AuthTest {
         Jwt jwt = jwtDecoder.decode(token);
         assertEquals(ana.getId().toString(), jwt.getSubject());
         assertEquals("CLIENT", jwt.getClaimAsString("role"));
+    }
+
+    @Test
+    void listingByRoleReturnsOnlyThatRole() {
+        User barber = users.register(new UserController.RegisterRequest("Zeta Barber", "zeta@example.com", User.Role.PROFESSIONAL, "barber-pass"));
+        User client = users.register(new UserController.RegisterRequest("Zeta Client", "zeta-client@example.com", User.Role.CLIENT, "client-pass"));
+
+        var ids = users.byRole(User.Role.PROFESSIONAL).stream().map(User::getId).toList();
+        assertTrue(ids.contains(barber.getId()));
+        assertFalse(ids.contains(client.getId()));
     }
 
     @Test
