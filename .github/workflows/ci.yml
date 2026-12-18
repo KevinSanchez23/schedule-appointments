@@ -37,6 +37,17 @@ jobs:
           name: test-reports
           path: '**/build/reports/tests/'
 
+      # The images reuse these jars (the gateway's already holds the Angular app): dependencies are downloaded
+      # once here, with Gradle's cache, instead of five times inside Docker, which Maven Central rate-limits (429)
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jars
+          retention-days: 1
+          path: |
+            */build/libs/*.jar
+            !*/build/libs/*-plain.jar
+
   # Deploy: only on main, and only once the AWS variables from `terraform output` are set on the repo
   images:
     needs: build
@@ -49,7 +60,9 @@ jobs:
       matrix:
         service: [api-gateway, scheduling-service, user-service, notification-service, billing-service]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jars
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -59,23 +72,18 @@ jobs:
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # The gateway serves the Angular app: build it into api-gateway/src/main/resources/static first
-      - if: matrix.service == 'api-gateway'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - if: matrix.service == 'api-gateway'
-        working-directory: frontend
-        run: npm ci && npm run build
-
+      # Same runtime stage as the repo's Dockerfile, which compiles from source for docker compose
       - name: Build and push
         env:
+          SERVICE: ${{ matrix.service }}
           IMAGE: ${{ steps.ecr.outputs.registry }}/schedule-appointments/${{ matrix.service }}
         run: |
-          docker build --build-arg SERVICE=${{ matrix.service }} -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker build -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" -f - "$SERVICE/build/libs" <<EOF
+          FROM eclipse-temurin:21-jre
+          WORKDIR /app
+          COPY $SERVICE.jar app.jar
+          ENTRYPOINT ["java", "-jar", "app.jar"]
+          EOF
           docker push --all-tags "$IMAGE"
 
   deploy:
