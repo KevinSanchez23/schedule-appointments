@@ -9,3 +9,4 @@ deploy/secrets/
 infra/.terraform/
 *.tfstate
 *.tfstate.*
+infra/tfplan

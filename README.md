@@ -216,7 +216,7 @@ Latency percentiles come from histogram buckets, so they can be combined across 
 ```
 GitHub push to main ──► CI: tests ──► build 5 images ──► ECR
                                             │
-                                            └─► SSM Run Command ──► EC2 (t3.large): git pull + docker compose up
+                                            └─► SSM Run Command ──► EC2 (m7i-flex.large): git pull + docker compose up
 Client ──HTTPS──► CloudFront ──HTTP──► EC2:80 (api-gateway) ──► services, Kafka, Postgres (Docker network)
 ```
 
