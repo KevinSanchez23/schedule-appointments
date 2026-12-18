@@ -16,10 +16,12 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -54,6 +56,13 @@ public class UserController {
         User saved = repository.saveAndFlush(new User(req.name().trim(), email, req.role(), passwordEncoder.encode(req.password())));
         outbox.add(UserEvent.TOPIC, saved.getId().toString(), UserEvent.registered(saved));
         return saved;
+    }
+
+    // e.g. ?role=PROFESSIONAL: the barbers a client can book with
+    // shortcut: unpaged, fine for one shop's staff; page it before listing clients
+    @GetMapping
+    public List<User> byRole(@RequestParam User.Role role) {
+        return repository.findByRoleOrderByName(role);
     }
 
     @GetMapping("/{id}")

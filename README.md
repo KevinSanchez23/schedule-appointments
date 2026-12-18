@@ -16,19 +16,22 @@ Clients book appointments with professionals and pay when booking. The core prob
 - **OpenTelemetry** + **Jaeger** for distributed tracing across HTTP and Kafka
 - **Prometheus** + **Grafana** for metrics, with a ready-made dashboard
 - **Testcontainers** for tests against real PostgreSQL and Kafka
+- **Angular** web app (Spanish, mobile first) served by the gateway: clients book, barbers see their agenda
 - **Docker Compose** to run everything locally, **GitHub Actions** for CI
 
 ## Getting started
 
-Requirements: Docker Desktop. JDK 21 only to run the tests or a service outside Docker.
+Requirements: Docker Desktop and Node.js 24. JDK 21 only to run the tests or a service outside Docker.
 
 ```bash
+(cd frontend && npm ci && npm run build)   # the web app, into the gateway's static files
 docker compose up -d --build
 ```
 
 | What | URL |
 |---|---|
-| **API (gateway)** | http://localhost:8080 |
+| **Web app** | http://localhost:8080 |
+| **API (gateway)** | http://localhost:8080 (`/users`, `/auth`, `/appointments`, `/invoices`) |
 | **Grafana (dashboard)** | http://localhost:3000 (no login) |
 | Jaeger (traces) | http://localhost:16686 |
 | Mailpit (sent emails) | http://localhost:8025 |
@@ -39,6 +42,16 @@ docker compose up -d --build
 Services are also reachable directly on 8081–8084 for debugging; clients should use the gateway.
 
 A quick tour: register a professional and a client, log in as the client, book, then open Mailpit, Jaeger and Grafana to see the emails, the trace and the metrics. The requests are in [API](#api).
+
+### Frontend development
+
+`frontend/` is an Angular app. `npm start` serves it on http://localhost:4200 with live reload and forwards API calls to the gateway on :8080 ([`proxy.conf.json`](frontend/proxy.conf.json)). `npm run build` writes it to `api-gateway/src/main/resources/static/` (git-ignored); CI does the same before building the gateway image, so production serves it from the same domain as the API (no CORS).
+
+| Screen | Who | What |
+|---|---|---|
+| `#/login` | everyone | Log in or sign up as client or barber |
+| `#/reservar` | client | Choose a barber, a day and a free hour (9:00–19:00); see and cancel your appointments |
+| `#/agenda` | barber | Upcoming appointments by day with the client's name; cancel |
 
 ### Run tests
 
@@ -291,6 +304,7 @@ Lists are paged with `?page=0&size=20` (`page` starts at 0, `size` is 1 to 100; 
 |---|---|---|
 | `POST` | `/users` | Register a client or professional (public) |
 | `POST` | `/auth/login` | Log in and get a token (public) |
+| `GET` | `/users?role=PROFESSIONAL` | Users with a role, by name (the barbers a client can book with) |
 | `GET` | `/users/{id}` | Get a user |
 
 ```bash
@@ -321,7 +335,8 @@ curl -X POST http://localhost:8080/auth/login \
 | `POST` | `/appointments` | Book an appointment as the logged-in client |
 | `POST` | `/appointments/{id}/reschedule` | Move an appointment to a new time |
 | `POST` | `/appointments/{id}/cancel` | Cancel an appointment (cancelling twice is a no-op) |
-| `GET` | `/appointments?professionalId={id}` | A professional's appointments by start time (paged) |
+| `GET` | `/appointments?professionalId={id}&from={instant}` | A professional's appointments by start time, optionally from a time on (paged) |
+| `GET` | `/appointments/mine?from={instant}` | The caller's appointments, as client or professional (paged) |
 
 ```bash
 curl -X POST http://localhost:8080/appointments \

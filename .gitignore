@@ -10,3 +10,6 @@ infra/.terraform/
 *.tfstate
 *.tfstate.*
 infra/tfplan
+
+# Built frontend (npm run build in frontend/)
+api-gateway/src/main/resources/static/
