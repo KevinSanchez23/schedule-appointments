@@ -13,17 +13,23 @@ terraform {
 
 variable "region" {
   type    = string
-  default = "us-east-1"
+  default = "us-east-2" # the only region the AWS organization allows for this account
 }
 
 variable "instance_type" {
   type    = string
-  default = "t3.large" # 8 GB: 5 JVMs, Kafka, 4 Postgres and the monitoring stack
+  default = "m7i-flex.large" # 8 GB: 5 JVMs, Kafka, 4 Postgres and monitoring; allowed on the AWS Free plan
 }
 
 variable "github_repo" {
   type    = string
   default = "KevinSanchez23/schedule-appointments"
+}
+
+variable "github_oidc_sub_prefix" {
+  description = "Start of the OIDC token's sub claim: gh api repos/OWNER/REPO/actions/oidc/customization/sub, field sub_claim_prefix"
+  type        = string
+  default     = "repo:KevinSanchez23@99674560/schedule-appointments@1487774115" # immutable subject: owner and repo IDs
 }
 
 variable "create_github_oidc_provider" {
@@ -272,7 +278,7 @@ resource "aws_iam_role" "github" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub" = "${var.github_oidc_sub_prefix}:ref:refs/heads/main"
         }
       }
     }]
