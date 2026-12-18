@@ -2,3 +2,10 @@
 build/
 .idea/
 *.iml
+
+# Deploy: secrets fetched on the server, Terraform state (holds the passwords)
+deploy/.env
+deploy/secrets/
+infra/.terraform/
+*.tfstate
+*.tfstate.*

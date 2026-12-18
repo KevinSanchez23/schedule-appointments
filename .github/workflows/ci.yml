@@ -27,3 +27,61 @@ jobs:
         with:
           name: test-reports
           path: '**/build/reports/tests/'
+
+  # Deploy: only on main, and only once the AWS variables from `terraform output` are set on the repo
+  images:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # OIDC: AWS gives this run short-lived credentials, no stored keys
+      contents: read
+    strategy:
+      matrix:
+        service: [api-gateway, scheduling-service, user-service, notification-service, billing-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/schedule-appointments/${{ matrix.service }}
+        run: |
+          docker build --build-arg SERVICE=${{ matrix.service }} -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker push --all-tags "$IMAGE"
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-latest
+    concurrency: deploy # one deploy at a time
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Pull and restart on the host (SSM)
+        env:
+          INSTANCE_ID: ${{ vars.INSTANCE_ID }}
+        run: |
+          id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript \
+            --parameters "{\"commands\":[\"cd /opt/app && git fetch -q origin && git reset -q --hard $GITHUB_SHA && bash deploy/up.sh $GITHUB_SHA\"]}" \
+            --query Command.CommandId --output text)
+          for _ in $(seq 120); do # up to 10 minutes
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          echo "Status: $status"
+          test "$status" = Success
